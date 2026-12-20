@@ -117,6 +117,7 @@ class Player:
 
         ### Roll shop
         self.shop.turn += 1
+        self.shop.apply_turn_rules()
         self.shop.roll()
 
         ### Activate start-of-turn triggers after rolling shop
@@ -186,7 +187,14 @@ class Player:
         if type(food).__name__ != "Food":
             raise Exception(f"Attempted to buy_food using object {food}")
 
-        if team_pet is None:
+        ### Foods created by a shop roll are not yet connected to the shop
+        food.player = self
+        food.shop = self.shop
+
+        if food.name == "food-canned-food":
+            ### Feeds the shop, never a pet on the team
+            targets = []
+        elif team_pet is None:
             targets, _ = get_target(food, [0, None], [self.team])
         else:
             if type(team_pet) == int:
@@ -217,6 +225,13 @@ class Player:
         ### Make all updates
         self.gold -= cost
         self.shop.buy(food)
+        if food.name == "food-canned-food":
+            ### Applied once to current shop pets and to all future shop pets
+            self.shop.shop_attack += food.attack
+            self.shop.shop_health += food.health
+            for pet in self.shop.pets:
+                pet._attack += food.attack
+                pet._health += food.health
         for pet in targets:
             levelup = pet.eat(food)
             ### Check for levelup triggers if appropriate
@@ -298,6 +313,11 @@ class Player:
         ### Check for status triggers on pet
         for p, pet_idx in status_list:
             self.check_status_triggers(p, pet_idx)
+
+        ### Connect pets that were summoned in the shop
+        for slot in self.team:
+            slot._pet.player = self
+            slot._pet.shop = self.shop
 
         return (food, targets)
 

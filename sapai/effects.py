@@ -911,7 +911,8 @@ def SummonPet(apet, apet_idx, teams, te=None, te_idx=None, fixed_targets=None):
             spet._health = apet.ability["effect"]["withHealth"]
         if "withLevel" in apet.ability["effect"]:
             spet.level = apet.ability["effect"]["withLevel"]
-        if apet.name == "pet-rooster":
+        if spet_name == "pet-chick":
+            ### Rooster, or parrot that copied rooster
             spet._attack = int(apet.attack * 0.5)
 
         target.append(spet)
@@ -1100,6 +1101,9 @@ def TransferStats(apet, apet_idx, teams, te=None, te_idx=None, fixed_targets=Non
             temp_from = get_target(apet, apet_idx, teams, te=te, get_from=True)
             ### Randomness not needed as outcome will be the same for all pets
             ###   that have this ability
+            if len(temp_from[0]) == 0:
+                ### No friend to copy from, for example if crab is alone
+                continue
             temp_from = temp_from[0][0]
             if copy_attack:
                 apet._attack = int(temp_from.attack * percentage)

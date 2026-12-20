@@ -132,9 +132,6 @@ class Pet:
             return self.gain_experience()
         elif food.name == "food-sleeping-pill":
             self._health = -1000
-        elif food.name == "food-canned-food":
-            food.shop.shop_attack += food.attack
-            food.shop.shop_health += food.health
         return False
 
     def init_battle(self):
@@ -182,6 +179,10 @@ class Pet:
         # Reset temporary attack and health buffs
         self._until_end_of_battle_attack_buff = 0
         self._until_end_of_battle_health_buff = 0
+
+        ### Abilities copied by parrot only last until end of battle
+        self.override_ability = False
+        self.override_ability_dict = {}
 
         ### Reset ability_counter for goat at sot_trigger
         self.ability_counter = 0
@@ -883,6 +884,9 @@ def tiger_func(func, te_fainted, *args):
         if apet.team.check_friend(args[3]):
             apet.team.remove(args[3])
 
+    ### Running the function may replace the ability, for example for Whale
+    original_override = (apet.override_ability, apet.override_ability_dict)
+
     ### Run function
     targets, possible = func(*args)
 
@@ -906,7 +910,7 @@ def tiger_func(func, te_fainted, *args):
     ### Reset activiting pet's original ability because that's what should
     ###  be duplicated. This is important for Whale.
     if not te_fainted:
-        apet.override_ability = False
+        apet.override_ability, apet.override_ability_dict = original_override
     if len(args) == 5:
         te_idx = [0, args[4][1] + len(targets)]
         ### Run function again

@@ -341,6 +341,27 @@ class Shop(SAPList):
 
         return self.roll()
 
+    def apply_turn_rules(self):
+        """
+        Updates tiers, probabilities and number of slots to the current turn.
+        Does not roll. Shops built from a fixed list of slots are unchanged.
+
+        """
+        if self.fixed_rules:
+            return
+
+        rules = get_shop_rules(self.turn, pack=self.pack)
+        self.pslots = rules[0]
+        self.fslots = rules[1]
+        self.tier_avail = rules[2]
+        self.levelup_tier = rules[3]
+        self.avail_pets = rules[4]
+        self.avail_foods = rules[5]
+        self.pp = rules[6]
+        self.fp = rules[7]
+        for slot in self.slots:
+            slot.turn = self.turn
+
     def check_rules(self):
         """
         Used to ensure that rules of the current shop are satisfied before
@@ -377,7 +398,9 @@ class Shop(SAPList):
                     fslots.append(iter_idx)
 
         if len(pslots) < self.pslots:
-            add_slots = min(self.pslots - len(pslots), self.nslots - len(keep_idx))
+            add_slots = self.pslots - len(pslots)
+            if self.fixed_rules:
+                add_slots = min(add_slots, self.nslots - len(keep_idx))
             for idx in range(add_slots):
                 self.slots.append(
                     ShopSlot(
@@ -389,7 +412,9 @@ class Shop(SAPList):
                 )
                 keep_idx.append(len(self.slots) - 1)
         if len(fslots) < self.fslots:
-            add_slots = min(self.fslots - len(fslots), self.nslots - len(keep_idx))
+            add_slots = self.fslots - len(fslots)
+            if self.fixed_rules:
+                add_slots = min(add_slots, self.nslots - len(keep_idx))
             for idx in range(add_slots):
                 self.slots.append(
                     ShopSlot(
@@ -402,6 +427,9 @@ class Shop(SAPList):
                 keep_idx.append(len(self.slots) - 1)
 
         keep_slots = [self.slots[x] for x in keep_idx]
+        if not self.fixed_rules:
+            ### Assigning slots pads or truncates to _nslots, so update it first
+            self._nslots = len(keep_slots)
         self.slots = keep_slots
 
         ### Order shop slots

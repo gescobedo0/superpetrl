@@ -529,6 +529,9 @@ def battle_phase_hurt_and_faint(battle_obj, phase, teams, pet_priority, phase_di
             fainted_pet = fteam[pet_idx].pet
             ### Check for all pets that trigger off this fainted pet (including self)
             for te_team_idx, te_pet_idx in pp:
+                ### Faint abilities only trigger for self or friends
+                if te_team_idx != team_idx:
+                    continue
                 other_pet = teams[te_team_idx][te_pet_idx].pet
                 te_idx = [te_team_idx, te_pet_idx]
                 activated, targets, possible = other_pet.faint_trigger(
@@ -735,6 +738,9 @@ def battle_phase_knockout(battle_obj, phase, teams, pet_priority, phase_dict):
             fteam, oteam = get_teams([team_idx, 0], teams)
             current_length = 0
             while True:
+                ### A pet can regain health after it fainted and was removed
+                if not fteam.check_friend(apet):
+                    break
                 pet_idx = fteam.index(apet)
                 activated, targets, possible = apet.knockout_trigger(oteam)
                 append_phase_list(

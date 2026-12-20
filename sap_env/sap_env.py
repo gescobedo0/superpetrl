@@ -12,7 +12,6 @@ SLOT_RE = re.compile(r"<\s*Slot\s+(pet-[^\s]+)\s+(\d+)-(\d+)\s+([^\s]+)\s+(\d+)-
 
 # Non-targeted food items in Super Auto Pets (masked to slot 0 only)
 NON_TARGETED_FOODS = {
-    "food-apple",  # Note: remove apple if you consider it targeted in your pack
     "food-salad-bowl",
     "food-canned-food",
     "food-sushi",
@@ -143,8 +142,8 @@ class SuperAutoPetsEnv(gym.Env):
             random.seed(seed)
             np.random.seed(seed)
 
+        # A new Player already has turn 1's gold and a rolled shop
         self.player = Player()
-        self.player.start_turn()
 
         self.opponent_team = self._get_opponent_team()
         self.last_battle_outcome = None
@@ -192,9 +191,13 @@ class SuperAutoPetsEnv(gym.Env):
             target_pet = self.player.team.slots[t_idx].obj
 
             if self._is_empty_pet(target_pet):
+                new_pet = shop_slot.obj
                 self.player.buy_pet(shop_slot)
-                # Move the newly bought pet to t_idx if sapai placed it elsewhere
-                self._move_and_shift(self._find_last_occupied_slot(), t_idx)
+                # sapai uses the first empty slot; swap with the (empty) target
+                # so that no other pet moves
+                slots = self.player.team.slots
+                new_idx = next(i for i, s in enumerate(slots) if s.obj is new_pet)
+                slots[new_idx].obj, slots[t_idx].obj = slots[t_idx].obj, slots[new_idx].obj
             else:
                 self.player.buy_combine(shop_slot, self.player.team.slots[t_idx])
             self.shop_actions_this_turn += 1
@@ -205,7 +208,11 @@ class SuperAutoPetsEnv(gym.Env):
             t_idx = rel % self.TEAM_SIZE
             food_slots = self._get_shop_food_slots()
             food_slot = food_slots[f_idx]
-            self.player.buy_food(food_slot, self.player.team.slots[t_idx])
+            if food_slot.obj.effect.get("target", {}).get("kind") in ("RandomFriend", "EachShopAnimal"):
+                # sapai picks the targets itself (salad, sushi, pizza, canned food)
+                self.player.buy_food(food_slot)
+            else:
+                self.player.buy_food(food_slot, self.player.team.slots[t_idx])
             self.shop_actions_this_turn += 1
 
         elif self.SELL_START <= action < self.SELL_END:
@@ -378,11 +385,10 @@ class SuperAutoPetsEnv(gym.Env):
         if p_idx is not None:
             vec[p_idx] = 1.0
 
-        status = getattr(pet, "status", None)
-        if status is not None and getattr(status, "name", "status-none") != "status-none":
-            s_idx = self.status_to_idx.get(status.name)
-            if s_idx is not None:
-                vec[self.num_pets + s_idx] = 1.0
+        # sapai stores the status as a string; "none" is not in the vocabulary
+        s_idx = self.status_to_idx.get(getattr(pet, "status", "none"))
+        if s_idx is not None:
+            vec[self.num_pets + s_idx] = 1.0
 
         offset = self.num_pets + self.num_statuses
         vec[offset] = np.clip(pet.attack / 50.0, 0.0, 1.0)
@@ -426,6 +432,9 @@ class SuperAutoPetsEnv(gym.Env):
             shaping_reward += 0.05 * delta_xp
         self.prev_total_xp = curr_total_xp
 
+        # End-of-turn abilities fire after shopping, before the battle
+        self.player.end_turn()
+
         # ---- Run Battle ----
         p_team_live = [self.player.team.slots[i].obj for i in range(self.TEAM_SIZE)]
         o_team_live = [self.opponent_team.slots[i].obj for i in range(self.TEAM_SIZE)]
@@ -468,7 +477,8 @@ class SuperAutoPetsEnv(gym.Env):
             core_reward -= 5.0
             terminated = True
         else:
-            self.player.start_turn()
+            # sapai expects True (win), False (loss) or None (draw)
+            self.player.start_turn({0: True, 1: False}.get(winner))
             self.opponent_team = self._get_opponent_team()
 
         total_reward = core_reward + (self.shaping_weight * shaping_reward)
@@ -671,12 +681,6 @@ class SuperAutoPetsEnv(gym.Env):
         pets.insert(dst, moving)
         for i in range(self.TEAM_SIZE):
             self.player.team.slots[i].obj = pets[i]
-
-    def _find_last_occupied_slot(self) -> int:
-        for i in range(self.TEAM_SIZE - 1, -1, -1):
-            if not self._is_empty_pet(self.player.team.slots[i].obj):
-                return i
-        return 0
 
     def _get_opponent_team(self) -> Team:
         return Team(["ant"])
