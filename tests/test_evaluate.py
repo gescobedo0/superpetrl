@@ -5,12 +5,15 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import torch
 
 from sapai import Player, Shop, Team
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sap_env"))
+
+from networks import QNetwork  # noqa: E402
 
 try:
     import evaluate
@@ -26,7 +29,7 @@ class TestEvaluate(unittest.TestCase):
         env = evaluate.EvalEnv()
         path = os.path.join(folder, "model.pt")
         ### Hidden size differs from the default to check that it is detected
-        net = evaluate.QNetwork(obs_dim or env.obs_dim, env.action_space.n, 16)
+        net = QNetwork(obs_dim or env.obs_dim, env.action_space.n, 16)
         torch.save(net.state_dict(), path)
         return path
 
@@ -140,6 +143,38 @@ class TestEvaluate(unittest.TestCase):
         self.assertEqual(result["Shopping, per turn"]["Turns wasting 3+ gold %"], 25)
         self.assertEqual(result["Shopping, per turn"]["Rolls"], 0.5)
         self.assertEqual(evaluate.favorite_pets(games), {"ant": 100})
+
+    def test_old_and_missing_checkpoints(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for path in [
+                "classic/seed_1/dqn_step_50000.pt",
+                "classic/seed_1/dqn_step_100000.pt",
+                "classic/seed_2/dqn_step_50000.pt",
+                "classic/seed_2/dqn_final.pt",
+            ]:
+                path = os.path.join(folder, path)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "w").close()
+            with mock.patch.object(evaluate, "CHECKPOINT_DIR", folder):
+                with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    args = evaluate.parse_args([])
+                    ### An opponent or only missing bots cannot be skipped
+                    for bad in [["attention"], ["random", "--opponent", "attention"]]:
+                        with self.assertRaises(SystemExit):
+                            evaluate.parse_args(bad)
+            self.assertEqual(
+                evaluate.bot_labels(args.bots),
+                ["random", "scripted", "classic_s1_step_100000", "classic_s2"],
+            )
+            self.assertIn("Skipping attention", stderr.getvalue())
+
+    def test_labels_of_files_with_the_same_name(self):
+        paths = [os.path.join("runs", folder, "dqn_final.pt") for folder in "ab"]
+        self.assertEqual(
+            evaluate.bot_labels(["random", *paths]),
+            ["random", "a/dqn_final", "b/dqn_final"],
+        )
+        self.assertEqual(evaluate.bot_labels(paths[:1]), ["dqn_final"])
 
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as folder:

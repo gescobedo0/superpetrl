@@ -1,5 +1,17 @@
+"""
+Train a masked DQN agent:
+
+    python sap_dqn.py --model classic      Classic DQN with an MLP
+    python sap_dqn.py --model attention    Classic DQN with an attention network
+    python sap_dqn.py --model double       Double DQN with an MLP
+
+Checkpoints are saved in checkpoints/<model>/seed_<seed>.
+"""
+import argparse
+import glob
 import os
 import random
+import sys
 from collections import deque
 
 import numpy as np
@@ -7,29 +19,27 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
+# Use the engine of this repository, even if another version is installed
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from networks import NETWORKS, save_network
 from sap_env import SuperAutoPetsEnv
 
 
 # ----------------------------------------------------------------------
-# 1. Q-Network (MLP for flat normalized state vector)
+# 1. Models that can be trained
 # ----------------------------------------------------------------------
-class QNetwork(nn.Module):
-    def __init__(self, obs_dim: int, act_dim: int, hidden_dim: int = 256):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(obs_dim, hidden_dim),
-            nn.LayerNorm(hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.LayerNorm(hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim // 2),
-            nn.ReLU(),
-            nn.Linear(hidden_dim // 2, act_dim),
-        )
+# classic and attention use the same algorithm, so they only differ in the network
+MODELS = {
+    "classic": {"network": "mlp", "double": False},
+    "attention": {"network": "attention", "double": False},
+    "double": {"network": "mlp", "double": True},
+}
+CHECKPOINT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints")
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
+
+def run_dir(model: str, seed: int) -> str:
+    return os.path.join(CHECKPOINT_DIR, model, f"seed_{seed}")
 
 
 # ----------------------------------------------------------------------
@@ -76,7 +86,7 @@ class MaskedReplayBuffer:
 # ----------------------------------------------------------------------
 @torch.no_grad()
 def select_action(
-    q_net: QNetwork,
+    q_net: nn.Module,
     obs: np.ndarray,
     mask: np.ndarray,
     epsilon: float,
@@ -111,10 +121,28 @@ def self_play_schedule(step: int, warmup_steps: int, ramp_steps: int, max_prob: 
     return frac * max_prob
 
 
+@torch.no_grad()
+def td_targets(q_net, target_net, rewards, next_obs, dones, next_masks, gamma, double):
+    """Value of taking an action: its reward plus the best LEGAL next Q-value."""
+    next_q_target = target_net(next_obs)
+    if double:
+        # Double DQN: the online network chooses, the target network evaluates
+        next_q_choice = q_net(next_obs)
+    else:
+        # Classic DQN: the target network does both
+        next_q_choice = next_q_target
+    best_next_actions = next_q_choice.masked_fill(~next_masks, -float("inf")).argmax(
+        dim=1, keepdim=True
+    )
+    next_q = next_q_target.gather(1, best_next_actions).squeeze(1)
+    return rewards + gamma * (1.0 - dones) * next_q
+
+
 # ----------------------------------------------------------------------
 # 5. Training Loop
 # ----------------------------------------------------------------------
 def train(
+    model: str = "double",
     total_steps: int = 500_000,
     batch_size: int = 128,
     buffer_size: int = 100_000,
@@ -130,23 +158,26 @@ def train(
     self_play_warmup_steps: int = 50_000,
     self_play_ramp_steps: int = 150_000,
     self_play_max_prob: float = 0.9,
-    save_dir: str = "checkpoints",
+    save_dir: str = None,
     seed: int = 42,
 ):
+    save_dir = save_dir or run_dir(model, seed)
     os.makedirs(save_dir, exist_ok=True)
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Training Masked Double DQN on device: {device}")
+    print(f"Training {model} model on device: {device}")
 
     env = SuperAutoPetsEnv(max_turns=20, shaping_weight=1.0)
     obs_dim = env.observation_space.shape[0]
     act_dim = env.action_space.n
 
-    q_net = QNetwork(obs_dim, act_dim).to(device)
-    target_net = QNetwork(obs_dim, act_dim).to(device)
+    network = NETWORKS[MODELS[model]["network"]]
+    double = MODELS[model]["double"]
+    q_net = network.from_env(env).to(device)
+    target_net = network.from_env(env).to(device)
     target_net.load_state_dict(q_net.state_dict())
     target_net.eval()
 
@@ -193,7 +224,7 @@ def train(
             obs, info = env.reset()
             ep_reward = 0.0
 
-        # Double DQN Gradient Update
+        # DQN Gradient Update
         if step >= learning_starts and step % train_freq == 0 and buffer.size >= batch_size:
             b_obs, b_act, b_rew, b_next_obs, b_done, b_next_mask = buffer.sample(
                 batch_size, device
@@ -202,15 +233,9 @@ def train(
             # Current Q(s, a)
             q_values = q_net(b_obs).gather(1, b_act.unsqueeze(1)).squeeze(1)
 
-            with torch.no_grad():
-                # Online network chooses best LEGAL next action
-                next_q_online = q_net(b_next_obs)
-                next_q_online[~b_next_mask] = -float("inf")
-                best_next_actions = next_q_online.argmax(dim=1, keepdim=True)
-
-                # Target network evaluates that action
-                next_q_target = target_net(b_next_obs).gather(1, best_next_actions).squeeze(1)
-                targets = b_rew + gamma * (1.0 - b_done) * next_q_target
+            targets = td_targets(
+                q_net, target_net, b_rew, b_next_obs, b_done, b_next_mask, gamma, double
+            )
 
             loss = loss_fn(q_values, targets)
             optimizer.zero_grad()
@@ -242,13 +267,39 @@ def train(
 
         if step % 50_000 == 0:
             ckpt_path = os.path.join(save_dir, f"dqn_step_{step}.pt")
-            torch.save(q_net.state_dict(), ckpt_path)
+            save_network(q_net, ckpt_path)
             print(f"Saved checkpoint: {ckpt_path}")
 
     final_path = os.path.join(save_dir, "dqn_final.pt")
-    torch.save(q_net.state_dict(), final_path)
+    save_network(q_net, final_path)
     print(f"Training complete. Saved final model to {final_path}")
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--model", choices=MODELS, default="classic")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--steps",
+        type=int,
+        default=500_000,
+        help="the exploration and self-play schedules are made for the default, 500000",
+    )
+    parser.add_argument("--save-dir", help="default: checkpoints/<model>/seed_<seed>")
+    parser.add_argument(
+        "--overwrite", action="store_true", help="replace an earlier run"
+    )
+    args = parser.parse_args(argv)
+
+    save_dir = args.save_dir or run_dir(args.model, args.seed)
+    if glob.glob(os.path.join(glob.escape(save_dir), "*.pt")) and not args.overwrite:
+        parser.error(f"{save_dir} already has checkpoints, use --overwrite or --seed")
+    train(
+        model=args.model, total_steps=args.steps, save_dir=save_dir, seed=args.seed
+    )
+
+
 if __name__ == "__main__":
-    train()
+    main()

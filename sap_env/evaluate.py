@@ -1,9 +1,12 @@
 """
 Compare bots in the Super Auto Pets environment.
 
-Bots are "random", "scripted", or the path of a saved Q-network checkpoint:
+Bots are "random", "scripted", the path of a checkpoint, or the name of a model
+trained with sap_dqn.py ("classic", "attention" or "double"), which stands for
+all of its seeds. Models that have not been trained are skipped:
 
     python evaluate.py
+    python evaluate.py scripted classic attention
     python evaluate.py random scripted checkpoints/dqn_step_500000.pt --games 200
 
 By default, opponents are the environment's generated teams. Use --opponent to
@@ -15,9 +18,11 @@ Every bot meets the same opponents: they only depend on the game number, the
 turn and --seed, not on how the bot plays.
 """
 import argparse
+import glob
 import json
 import os
 import random
+import re
 import sys
 from collections import Counter, defaultdict
 from multiprocessing import Pool
@@ -30,7 +35,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from sapai import Team
 from sapai.pets import Pet
-from sap_dqn import QNetwork, select_action
+from networks import load_network
+from sap_dqn import CHECKPOINT_DIR, MODELS, select_action
 from sap_env import SuperAutoPetsEnv
 
 
@@ -85,23 +91,55 @@ def scripted_bot(env, obs, mask):
 
 
 def load_model_bot(path, env):
-    """Loads a QNetwork checkpoint and always plays its best legal action."""
-    weights = torch.load(path, map_location="cpu", weights_only=True)
-    hidden_dim, obs_dim = weights["net.0.weight"].shape
-    act_dim = weights["net.8.weight"].shape[0]
-    if (obs_dim, act_dim) != (env.obs_dim, env.action_space.n):
-        raise ValueError(
-            f"{path} expects {obs_dim} inputs and {act_dim} actions, but the "
-            f"environment has {env.obs_dim} and {env.action_space.n}"
-        )
-    q_net = QNetwork(obs_dim, act_dim, hidden_dim)
-    q_net.load_state_dict(weights)
-    q_net.eval()
+    """Loads a checkpoint and always plays its best legal action."""
+    q_net = load_network(path)
+    expected = type(q_net).from_env(env).config
+    sizes = ("d_model", "num_heads", "num_layers", "hidden_dim")  # Free to choose
+    for name, value in q_net.config.items():
+        if name not in sizes and value != expected[name]:
+            raise ValueError(
+                f"{path} was trained for {name}={value}, but the environment "
+                f"has {name}={expected[name]}"
+            )
     device = torch.device("cpu")
     return lambda env, obs, mask: select_action(q_net, obs, mask, 0.0, device)
 
 
 BOTS = {"random": random_bot, "scripted": scripted_bot}
+
+
+def find_trained(model):
+    """Returns the last checkpoint of every seed of a model, or an empty list."""
+
+    def step(path):
+        name = os.path.basename(path)
+        match = re.fullmatch(r"dqn_step_(\d+)\.pt", name)
+        if match:
+            return int(match.group(1))
+        return float("inf") if name == "dqn_final.pt" else -1
+
+    found = []
+    for folder in sorted(glob.glob(os.path.join(glob.escape(CHECKPOINT_DIR), model, "seed_*"))):
+        paths = glob.glob(os.path.join(glob.escape(folder), "dqn_*.pt"))
+        if paths:
+            found.append(max(paths, key=step))
+    return found
+
+
+def find_bots(names):
+    """Replaces model names by their checkpoints and leaves out missing ones."""
+    bots = []
+    for name in names:
+        if name in BOTS or os.path.isfile(name):
+            bots.append(name)
+        elif name in MODELS:
+            trained = find_trained(name)
+            if not trained:
+                print(f"Skipping {name}: not trained yet", file=sys.stderr)
+            bots += trained
+        else:
+            print(f"Skipping {name}: file not found", file=sys.stderr)
+    return list(dict.fromkeys(bots))  # Remove duplicates
 
 
 def make_bot(name, env):
@@ -364,8 +402,8 @@ def parse_args(argv=None):
     parser.add_argument(
         "bots",
         nargs="*",
-        default=["random", "scripted"],
-        help='"random", "scripted" or checkpoint paths (default: random scripted)',
+        default=["random", "scripted", *MODELS],
+        help="bots, model names or checkpoint paths (default: everything available)",
     )
     parser.add_argument("--games", type=int, default=100, help="games per bot")
     parser.add_argument(
@@ -383,21 +421,46 @@ def parse_args(argv=None):
     parser.add_argument("--json", metavar="PATH", help="also save the statistics")
     args = parser.parse_args(argv)
 
-    args.bots = list(dict.fromkeys(args.bots))  # Remove duplicates
     if args.games < 1:
         parser.error("--games must be at least 1")
-    for bot in args.bots + [args.opponent]:
-        if bot not in BOTS and bot != "generated" and not os.path.isfile(bot):
-            parser.error(f'"{bot}" is not random, scripted or an existing file')
     if "generated" in args.bots:
         parser.error('"generated" can only be used as --opponent')
+    args.bots = find_bots(args.bots)
+    if not args.bots:
+        parser.error("none of the bots are available")
+    if args.opponent != "generated":
+        opponents = find_bots([args.opponent])
+        if not opponents:
+            parser.error(f'opponent "{args.opponent}" is not available')
+        if len(opponents) > 1:
+            parser.error(
+                f"{args.opponent} has several seeds, choose one as opponent:\n  "
+                + "\n  ".join(opponents)
+            )
+        args.opponent = opponents[0]
     return args
 
 
 def bot_labels(bots):
-    """Short names for the report; full paths if file names are not unique."""
-    short = [os.path.splitext(os.path.basename(bot))[0] for bot in bots]
-    return bots if len(set(short)) < len(bots) else short
+    """Short and unique names for the report."""
+
+    def label(bot, folders):
+        if bot in BOTS:
+            return bot
+        parts = os.path.splitext(os.path.abspath(bot))[0].split(os.sep)
+        model, seed, name = (["", ""] + parts)[-3:]
+        if model in MODELS and seed.startswith("seed_"):
+            # Trained with sap_dqn.py: "classic_s42" or "classic_s42_step_50000"
+            name = name.removeprefix("dqn_").removeprefix("final")
+            return "_".join(filter(None, [model, seed.replace("seed_", "s"), name]))
+        return "/".join(parts[-1 - folders :])
+
+    # Add parent folders until all names are different
+    for folders in range(10):
+        labels = [label(bot, folders) for bot in bots]
+        if len(set(labels)) == len(bots):
+            return labels
+    return bots
 
 
 def main(argv=None):
