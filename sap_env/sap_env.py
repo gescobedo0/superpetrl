@@ -145,6 +145,7 @@ class SuperAutoPetsEnv(gym.Env):
         self.player = None
         self.opponent_team = None       # Next opponent, never shown to the agent
         self.last_opponent_team = None  # Opponent of the previous battle (observed)
+        self.last_survivors = None      # (own, enemy) pets left, None if it crashed
         self.battle_errors = 0          # Battles that crashed and were scored as draws
         self.last_battle_outcome = None  # "win", "draw", "loss", or None
         self.shop_actions_this_turn = 0
@@ -183,6 +184,7 @@ class SuperAutoPetsEnv(gym.Env):
         self.opponent_team = None
         self.opponent_team = self._get_opponent_team()
         self.last_opponent_team = None
+        self.last_survivors = None
         self.last_battle_outcome = None
         self.shop_actions_this_turn = 0
         self.free_actions_this_turn = 0
@@ -535,9 +537,11 @@ class SuperAutoPetsEnv(gym.Env):
             self.last_battle_outcome = "draw"
 
         # Surviving pet differential: ranges from -0.5 to +0.5
+        self.last_survivors = None
         if not crashed:
             my_survivors = self._count_survivors(battle.t0)
             opp_survivors = self._count_survivors(battle.t1)
+            self.last_survivors = (my_survivors, opp_survivors)
             core_reward += 0.1 * (my_survivors - opp_survivors)
 
         self.last_opponent_team = self.opponent_team
