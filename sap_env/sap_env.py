@@ -1,11 +1,12 @@
 import copy
+from collections import defaultdict, deque
 import numpy as np
 import gymnasium as gym
 import random
 import re
 from gymnasium import spaces
 
-from sapai import Player, Team, Battle
+from sapai import Player, Team, Battle, Pet
 from sapai.data import data as sapai_data
 
 SLOT_RE = re.compile(r"<\s*Slot\s+(pet-[^\s]+)\s+(\d+)-(\d+)\s+([^\s]+)\s+(\d+)-(\d+)\s*>")
@@ -64,6 +65,21 @@ class SuperAutoPetsEnv(gym.Env):
         self.food_names = sorted(list(sapai_data.get("foods", {}).keys()))
         self.food_to_idx = {name: i for i, name in enumerate(self.food_names)}
         self.num_foods = len(self.food_names)
+
+        # Build tier mapping for turn-scaled random opponents
+        self.pets_by_tier = defaultdict(list)
+        for name in self.pet_names:
+            pet_data = sapai_data.get("pets", {}).get(name, {})
+            tier = pet_data.get("tier", 1)
+            if isinstance(tier, int) and 1 <= tier <= 6:
+                self.pets_by_tier[tier].append(name)
+
+        # Rolling self-play snapshot pool: turn -> deque(maxlen=max_pool_size)
+        self.max_pool_size = 100
+        self.min_pool_snapshots = 10
+        self.opponent_pool = defaultdict(lambda: deque(maxlen=self.max_pool_size))
+        self.self_play_prob = 0.0        # Ramp up to 0.9 during training
+        self.record_snapshots = True
 
         # ---- Feature Dimensions ----
         # Per-pet identity & stats: [one-hot pet, one-hot status, atk, hp, level, xp]
@@ -132,6 +148,14 @@ class SuperAutoPetsEnv(gym.Env):
         """Updates the annealing multiplier alpha in [0.0, 1.0]."""
         self.shaping_weight = float(np.clip(weight, 0.0, 1.0))
 
+    def set_self_play_prob(self, prob: float):
+        """Sets probability [0.0, 1.0] of sampling from the past-self pool (e.g. 0.9)."""
+        self.self_play_prob = float(np.clip(prob, 0.0, 1.0))
+
+    def set_record_snapshots(self, enabled: bool):
+        """Enables or pauses saving player teams into opponent_pool."""
+        self.record_snapshots = bool(enabled)
+
     # ------------------------------------------------------------------
     # Gym API: reset / step
     # ------------------------------------------------------------------
@@ -145,6 +169,7 @@ class SuperAutoPetsEnv(gym.Env):
         # A new Player already has turn 1's gold and a rolled shop
         self.player = Player()
 
+        self.opponent_team = None
         self.opponent_team = self._get_opponent_team()
         self.last_battle_outcome = None
         self.shop_actions_this_turn = 0
@@ -439,11 +464,23 @@ class SuperAutoPetsEnv(gym.Env):
         p_team_live = [self.player.team.slots[i].obj for i in range(self.TEAM_SIZE)]
         o_team_live = [self.opponent_team.slots[i].obj for i in range(self.TEAM_SIZE)]
 
+        # Save a snapshot of the player's current team into this turn's pool
+        if self.record_snapshots and any(
+            not self._is_empty_pet(p) for p in p_team_live
+        ):
+            self.opponent_pool[self.player.turn].append(copy.deepcopy(self.player.team))
+
         p_team_copy = copy.deepcopy(self.player.team)
         o_team_copy = copy.deepcopy(self.opponent_team)
 
         battle = Battle(p_team_copy, o_team_copy)
-        winner = battle.battle()
+        try:
+            winner = battle.battle()
+        except Exception as e:
+            # Known sapai edge-case bugs:
+            # - TransferStats/get_target calling np.max([]) on empty target lists (ValueError)
+            # - battle_phase_knockout calling fteam.index(apet) on a removed pet (Exception)
+            winner = 2  # Treat as a draw
 
         # Record per-pet battle stats (keyed by live pet object ID)
         self._update_battle_stats(battle, p_team_live, p_team_copy, self.pet_battle_stats, team_idx=0)
@@ -683,7 +720,91 @@ class SuperAutoPetsEnv(gym.Env):
             self.player.team.slots[i].obj = pets[i]
 
     def _get_opponent_team(self) -> Team:
-        return Team(["ant"])
+        turn = self.player.turn
+        pool = self.opponent_pool[turn]
+
+        # 90% self-play (when self_play_prob=0.9) once the turn's pool has >= 10 snapshots
+        if (
+            len(pool) >= self.min_pool_snapshots
+            and random.random() < self.self_play_prob
+        ):
+            return copy.deepcopy(random.choice(list(pool)))
+
+        return self._generate_random_team(turn)
+
+    def _sample_random_pet_level(self, turn: int) -> int:
+        """Samples a pet level with smooth scaling past turn 7 (no artificial stat bumps)."""
+        if turn <= 2:
+            return 1
+        if turn <= 6:
+            # Linearly ramp Level 2 chance: 15% at turn 3 -> 35% at turn 6
+            p_lv2 = 0.15 + (turn - 3) * (0.20 / 3.0)
+            return 2 if random.random() < p_lv2 else 1
+
+        # Turns 7+: continuously shift probability into Lv2 and Lv3
+        p_lv3 = min(0.65, 0.15 + 0.06 * (turn - 7))
+        p_lv1 = max(0.05, 0.35 - 0.04 * (turn - 7))
+        p_lv2 = max(0.0, 1.0 - p_lv1 - p_lv3)
+        return random.choices([1, 2, 3], weights=[p_lv1, p_lv2, p_lv3])[0]
+
+    def _generate_random_team(self, turn: int) -> Team:
+        # Team size scales with turn
+        if turn == 1:
+            size = random.choice([2, 3])
+        elif turn == 2:
+            size = random.choice([3, 4])
+        else:
+            size = random.choice([4, 5, 5])
+
+        # Unlocked max tier follows shop progression
+        max_tier = min(6, (turn + 1) // 2)
+        prev_max_tier = min(6, turn // 2) if turn > 1 else 0
+        is_new_tier_turn = turn > 1 and max_tier > prev_max_tier
+
+        # Build candidate pool weighted toward higher tiers + spike on newly reached tier
+        candidates = []
+        weights = []
+        tier_exponent = 1.0 + min(1.5, max(0, turn - 2) * 0.15)
+        for t in range(1, max_tier + 1):
+            base_w = float(t ** tier_exponent)
+            if is_new_tier_turn and t == max_tier:
+                base_w *= 6.0  # Spike newly unlocked tier on odd unlock turns (3, 5, 7, 9, 11)
+            for name in self.pets_by_tier.get(t, []):
+                candidates.append(name)
+                weights.append(base_w)
+
+        if not candidates:
+            return Team(["ant"])
+
+        # Carry over pets heavily from previous turn's opponent team
+        pets = []
+        if self.opponent_team is not None and turn > 1:
+            retention_prob = 0.70 if is_new_tier_turn else 0.85
+            for i in range(self.TEAM_SIZE):
+                prev_pet = self.opponent_team.slots[i].obj
+                if not self._is_empty_pet(prev_pet) and random.random() < retention_prob:
+                    carried = copy.deepcopy(prev_pet)
+                    # Small chance for carried-over pets to level up naturally
+                    if turn >= 3 and getattr(carried, "level", 1) < 3:
+                        lvl_up_chance = 0.15 if turn < 7 else min(0.35, 0.15 + 0.03 * (turn - 7))
+                        if random.random() < lvl_up_chance:
+                            carried.level += 1
+                    pets.append(carried)
+                    if len(pets) >= size:
+                        break
+
+        # Fill any remaining open slots from the weighted candidate pool
+        num_needed = size - len(pets)
+        if num_needed > 0:
+            chosen_names = random.choices(candidates, weights=weights, k=num_needed)
+            for name in chosen_names:
+                pet = Pet(name)
+                lvl = self._sample_random_pet_level(turn)
+                if lvl > 1:
+                    pet.level = lvl
+                pets.append(pet)
+
+        return Team(pets)
 
     def _get_info(self) -> dict:
         return {
