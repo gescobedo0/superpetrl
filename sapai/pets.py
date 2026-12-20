@@ -163,7 +163,8 @@ class Pet:
                 self.gain_experience(0)
                 level_up = True
         elif self.level == 3:
-            pass
+            ### Max level, excess experience is lost
+            self.experience = 0
         else:
             raise Exception("Invalid level found")
         return level_up
@@ -391,6 +392,10 @@ class Pet:
 
         if trigger == self:
             ### Do not activate for summoning self
+            return activated, targets, possible
+
+        if self.ability["triggeredBy"]["kind"] == "Self":
+            ### Butterfly does not activate when another friend is summoned
             return activated, targets, possible
 
         if "maxTriggers" in self.ability:

@@ -443,7 +443,16 @@ class Player:
         pet_to_keep._until_end_of_battle_attack_buff = c_until_end_of_battle_attack
         pet_to_keep._until_end_of_battle_health_buff = c_until_end_of_battle_health
         pet_to_keep.status = cstatus
-        levelup = pet_to_keep.gain_experience()
+
+        ### Continue from the more experienced pet and add the experience of the
+        ###   other one, plus one for the merge. This way, it only counts as a
+        ###   levelup if the result is above the level of both pets.
+        low, high = sorted(
+            [(p.level, p.experience) for p in (pet_to_keep, pet_to_be_merged)]
+        )
+        pet_to_keep.level, pet_to_keep.experience = high
+        total_experience = {1: 0, 2: 2, 3: 5}[low[0]] + low[1]
+        levelup = pet_to_keep.gain_experience(total_experience + 1)
 
         # Check for levelup triggers if appropriate
         if levelup:

@@ -4,6 +4,7 @@ import numpy as np
 import gymnasium as gym
 import random
 import re
+import warnings
 from gymnasium import spaces
 
 from sapai import Player, Team, Battle, Pet
@@ -46,6 +47,12 @@ class SuperAutoPetsEnv(gym.Env):
     SHOP_PET_SLOTS = 6
     SHOP_FOOD_SLOTS = 2
     MAX_SHOP_ACTIONS_PER_TURN = 50
+    # Moves and freezes cost no gold, so limit and lightly penalize them.
+    # Merges are exempt because each one uses up a pet.
+    MAX_FREE_ACTIONS_PER_TURN = 10
+    FREE_ACTION_PENALTY = 0.01
+    # Total +attack/+health a pet has gained from the merges needed for its level
+    LEVEL_STAT_BONUS = {1: 0, 2: 2, 3: 5}
 
     def __init__(self, max_turns: int = 20, shaping_weight: float = 1.0, render_mode=None):
         super().__init__()
@@ -71,7 +78,8 @@ class SuperAutoPetsEnv(gym.Env):
         for name in self.pet_names:
             pet_data = sapai_data.get("pets", {}).get(name, {})
             tier = pet_data.get("tier", 1)
-            if isinstance(tier, int) and 1 <= tier <= 6:
+            in_shop = "StandardPack" in pet_data.get("packs", [])  # Player's default pack
+            if in_shop and isinstance(tier, int) and 1 <= tier <= 6:
                 self.pets_by_tier[tier].append(name)
 
         # Rolling self-play snapshot pool: turn -> deque(maxlen=max_pool_size)
@@ -135,9 +143,12 @@ class SuperAutoPetsEnv(gym.Env):
 
         # Internal state trackers
         self.player = None
-        self.opponent_team = None
+        self.opponent_team = None       # Next opponent, never shown to the agent
+        self.last_opponent_team = None  # Opponent of the previous battle (observed)
+        self.battle_errors = 0          # Battles that crashed and were scored as draws
         self.last_battle_outcome = None  # "win", "draw", "loss", or None
         self.shop_actions_this_turn = 0
+        self.free_actions_this_turn = 0
         self.prev_total_xp = 0
 
         # Battle stats keyed by id(pet) so they follow the pet on Move-and-Shift
@@ -171,8 +182,10 @@ class SuperAutoPetsEnv(gym.Env):
 
         self.opponent_team = None
         self.opponent_team = self._get_opponent_team()
+        self.last_opponent_team = None
         self.last_battle_outcome = None
         self.shop_actions_this_turn = 0
+        self.free_actions_this_turn = 0
         self.prev_total_xp = 0
         self.pet_battle_stats = {}
         self.opp_battle_stats = {}
@@ -202,6 +215,7 @@ class SuperAutoPetsEnv(gym.Env):
             battle_reward, terminated = self._execute_end_turn()
             reward += battle_reward
             self.shop_actions_this_turn = 0
+            self.free_actions_this_turn = 0
 
         elif action == self.ROLL:
             self.player.roll()
@@ -256,11 +270,16 @@ class SuperAutoPetsEnv(gym.Env):
                 slot = self._get_shop_food_slots()[rel - self.SHOP_PET_SLOTS]
             slot.frozen = not getattr(slot, "frozen", False)
             self.shop_actions_this_turn += 1
+            self.free_actions_this_turn += 1
+            reward -= self.FREE_ACTION_PENALTY
 
         elif self.MOVE_START <= action < self.MOVE_END:
             src, dst = self.move_pairs[action - self.MOVE_START]
-            self._handle_move_or_merge(src, dst)
+            merged = self._handle_move_or_merge(src, dst)
             self.shop_actions_this_turn += 1
+            if not merged:
+                self.free_actions_this_turn += 1
+                reward -= self.FREE_ACTION_PENALTY
 
         if not terminated and self.player.turn > self.max_turns:
             truncated = True
@@ -322,18 +341,23 @@ class SuperAutoPetsEnv(gym.Env):
             if not self._is_empty_pet(self.player.team.slots[t_idx].obj):
                 mask[self.SELL_START + t_idx] = True
 
+        free_actions_left = self.free_actions_this_turn < self.MAX_FREE_ACTIONS_PER_TURN
+
         # Freeze / Unfreeze (6 pet + 2 food)
-        for s_idx, slot in enumerate(pet_slots):
+        for s_idx, slot in enumerate(pet_slots if free_actions_left else []):
             if slot is not None and slot.obj is not None and not self._is_empty_pet(slot.obj):
                 mask[self.FREEZE_START + s_idx] = True
-        for f_idx, slot in enumerate(food_slots):
+        for f_idx, slot in enumerate(food_slots if free_actions_left else []):
             if slot is not None and slot.obj is not None and getattr(slot.obj, "name", "food-none") != "food-none":
                 mask[self.FREEZE_START + self.SHOP_PET_SLOTS + f_idx] = True
 
         # Move-and-Shift / Merge (20 ordered pairs)
         for m_idx, (src, dst) in enumerate(self.move_pairs):
             src_pet = self.player.team.slots[src].obj
-            if not self._is_empty_pet(src_pet):
+            dst_pet = self.player.team.slots[dst].obj
+            if not self._is_empty_pet(src_pet) and (
+                free_actions_left or self._can_merge(src_pet, dst_pet)
+            ):
                 mask[self.MOVE_START + m_idx] = True
 
         return mask
@@ -381,7 +405,7 @@ class SuperAutoPetsEnv(gym.Env):
 
         # 5. Opponent's Most Recent Team (5 slots)
         for i in range(self.TEAM_SIZE):
-            pet = self.opponent_team.slots[i].obj
+            pet = self.last_opponent_team.slots[i].obj if self.last_opponent_team else None
             parts.append(self._encode_team_slot(pet, self.opp_battle_stats))
 
         # 6. Global Scalars
@@ -474,17 +498,26 @@ class SuperAutoPetsEnv(gym.Env):
         o_team_copy = copy.deepcopy(self.opponent_team)
 
         battle = Battle(p_team_copy, o_team_copy)
+        # Battle fights on its own copies; keep them to see who survives
+        p_fighters = [slot.obj for slot in battle.t0.slots]
+        o_fighters = [slot.obj for slot in battle.t1.slots]
+        crashed = False
         try:
             winner = battle.battle()
         except Exception as e:
-            # Known sapai edge-case bugs:
-            # - TransferStats/get_target calling np.max([]) on empty target lists (ValueError)
-            # - battle_phase_knockout calling fteam.index(apet) on a removed pet (Exception)
+            # Keep long training runs alive, but never hide an engine bug
+            crashed = True
             winner = 2  # Treat as a draw
+            self.battle_errors += 1
+            warnings.warn(
+                f"sapai battle crashed ({e!r}), scored as a draw.\n"
+                f"{self.player.team}\n{self.opponent_team}",
+                RuntimeWarning,
+            )
 
         # Record per-pet battle stats (keyed by live pet object ID)
-        self._update_battle_stats(battle, p_team_live, p_team_copy, self.pet_battle_stats, team_idx=0)
-        self._update_battle_stats(battle, o_team_live, o_team_copy, self.opp_battle_stats, team_idx=1)
+        self._update_battle_stats(battle, p_team_live, p_fighters, self.pet_battle_stats, team_idx=0)
+        self._update_battle_stats(battle, o_team_live, o_fighters, self.opp_battle_stats, team_idx=1)
 
         # ---- Core Rewards (always active) ----
         core_reward = 0.0
@@ -502,9 +535,12 @@ class SuperAutoPetsEnv(gym.Env):
             self.last_battle_outcome = "draw"
 
         # Surviving pet differential: ranges from -0.5 to +0.5
-        my_survivors = self._count_survivors(p_team_copy)
-        opp_survivors = self._count_survivors(o_team_copy)
-        core_reward += 0.1 * (my_survivors - opp_survivors)
+        if not crashed:
+            my_survivors = self._count_survivors(battle.t0)
+            opp_survivors = self._count_survivors(battle.t1)
+            core_reward += 0.1 * (my_survivors - opp_survivors)
+
+        self.last_opponent_team = self.opponent_team
 
         # Terminal run completion rewards
         if self.player.wins >= 10:
@@ -537,7 +573,7 @@ class SuperAutoPetsEnv(gym.Env):
             "xp": int(m.group(6)),
         }
 
-    def _update_battle_stats(self, battle, live_pets, battle_team_copy, target_dict, team_idx: int):
+    def _update_battle_stats(self, battle, live_pets, fighters, target_dict, team_idx: int):
         """
         Diffs consecutive snapshots in battle.battle_history (e.g. 'init', 'start',
         'attack 0', 'attack 1', ...) to populate per-pet telemetry keyed by id(live_pet):
@@ -558,8 +594,8 @@ class SuperAutoPetsEnv(gym.Env):
                 slot_vecs.append(None)
                 continue
             vec = np.zeros(self.battle_stat_dim, dtype=np.float32)
-            copy_pet = battle_team_copy.slots[i].obj
-            if not self._is_empty_pet(copy_pet) and copy_pet.health > 0:
+            team_after = battle.t0 if team_idx == 0 else battle.t1
+            if fighters[i].health > 0 and team_after.check_friend(fighters[i]):
                 vec[0] = 1.0  # survived
             target_dict[id(live_pet)] = vec
             slot_vecs.append(vec)
@@ -672,17 +708,21 @@ class SuperAutoPetsEnv(gym.Env):
             total += base_xp + xp
         return total
 
-    def _count_survivors(self, team_copy) -> int:
+    def _count_survivors(self, team_after) -> int:
         """Counts pets still alive (health > 0) after a battle."""
         count = 0
         for i in range(self.TEAM_SIZE):
-            pet = team_copy.slots[i].obj
+            pet = team_after.slots[i].obj
             if not self._is_empty_pet(pet) and pet.health > 0:
                 count += 1
         return count
 
     def _get_shop_pet_slots(self):
-        slots = [s for s in self.player.shop.slots if getattr(s, "slot_type", "") == "pet"]
+        # Includes the extra higher-tier pet offered after a level-up
+        slots = [
+            s for s in self.player.shop.slots
+            if getattr(s, "slot_type", "") in ("pet", "levelup")
+        ]
         while len(slots) < self.SHOP_PET_SLOTS:
             slots.append(None)
         return slots[:self.SHOP_PET_SLOTS]
@@ -699,16 +739,19 @@ class SuperAutoPetsEnv(gym.Env):
     def _can_merge(self, pet_a, pet_b) -> bool:
         if self._is_empty_pet(pet_a) or self._is_empty_pet(pet_b):
             return False
-        return pet_a.name == pet_b.name and pet_b.level < 3
+        return pet_a.name == pet_b.name and pet_a.level < 3 and pet_b.level < 3
 
-    def _handle_move_or_merge(self, src: int, dst: int):
+    def _handle_move_or_merge(self, src: int, dst: int) -> bool:
+        """Returns True if the pets were merged, False if src was moved."""
         src_pet = self.player.team.slots[src].obj
         dst_pet = self.player.team.slots[dst].obj
         if self._can_merge(src_pet, dst_pet):
             self.pet_battle_stats.pop(id(src_pet), None)
-            self.player.combine(self.player.team.slots[src], self.player.team.slots[dst])
-        else:
-            self._move_and_shift(src, dst)
+            # combine keeps its first pet, so the result stays in dst
+            self.player.combine(self.player.team.slots[dst], self.player.team.slots[src])
+            return True
+        self._move_and_shift(src, dst)
+        return False
 
     def _move_and_shift(self, src: int, dst: int):
         if src == dst:
@@ -732,8 +775,15 @@ class SuperAutoPetsEnv(gym.Env):
 
         return self._generate_random_team(turn)
 
+    def _set_pet_level(self, pet, level: int):
+        """Raises a pet's level, adding the stats its merges would have given."""
+        bonus = self.LEVEL_STAT_BONUS[level] - self.LEVEL_STAT_BONUS[pet.level]
+        pet._attack += bonus
+        pet._health += bonus
+        pet.level = level
+
     def _sample_random_pet_level(self, turn: int) -> int:
-        """Samples a pet level with smooth scaling past turn 7 (no artificial stat bumps)."""
+        """Samples a pet level with smooth scaling past turn 7."""
         if turn <= 2:
             return 1
         if turn <= 6:
@@ -788,7 +838,7 @@ class SuperAutoPetsEnv(gym.Env):
                     if turn >= 3 and getattr(carried, "level", 1) < 3:
                         lvl_up_chance = 0.15 if turn < 7 else min(0.35, 0.15 + 0.03 * (turn - 7))
                         if random.random() < lvl_up_chance:
-                            carried.level += 1
+                            self._set_pet_level(carried, carried.level + 1)
                     pets.append(carried)
                     if len(pets) >= size:
                         break
@@ -800,8 +850,7 @@ class SuperAutoPetsEnv(gym.Env):
             for name in chosen_names:
                 pet = Pet(name)
                 lvl = self._sample_random_pet_level(turn)
-                if lvl > 1:
-                    pet.level = lvl
+                self._set_pet_level(pet, lvl)
                 pets.append(pet)
 
         return Team(pets)

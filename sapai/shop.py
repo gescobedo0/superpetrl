@@ -279,6 +279,9 @@ class Shop(SAPList):
 
         """
         new_slot = ShopSlot("levelup", pack=self.pack, turn=self.turn)
+        ### Add health and attack from previously purchased cans
+        new_slot.obj._attack += self.shop_attack
+        new_slot.obj._health += self.shop_health
         self.append(new_slot)
 
     def update_shop_rules(self, turn=-1, roll_only_empty=False):
@@ -438,7 +441,7 @@ class Shop(SAPList):
         for iter_idx, slot in enumerate(self.slots):
             if slot.slot_type == "pet":
                 pslots.append(iter_idx)
-            elif slot.slot_type == "leveup":
+            elif slot.slot_type == "levelup":
                 pslots.append(iter_idx)
         for iter_idx, slot in enumerate(self.slots):
             if slot.slot_type == "food":
@@ -474,7 +477,7 @@ class Shop(SAPList):
         pslots = []
         fslots = []
         for iter_idx, slot in enumerate(self.slots):
-            if slot.slot_type == "pet":
+            if slot.slot_type in ["pet", "levelup"]:
                 pslots.append(slot)
             if slot.slot_type == "food":
                 fslots.append(slot)

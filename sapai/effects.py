@@ -447,6 +447,8 @@ def get_target(
         for temp_idx in fidx:
             temp_stats = fteam[temp_idx].pet.attack + fteam[temp_idx].pet.health
             stat_list.append(temp_stats)
+        if len(stat_list) == 0:
+            return [], []
         stat_list = np.array(stat_list)
         max_stats = np.max(stat_list)
         max_idx = np.where(stat_list == max_stats)[0]
@@ -967,7 +969,7 @@ def SummonRandomPet(apet, apet_idx, teams, te=None, te_idx=None, fixed_targets=N
             empty_idx.append(iter_idx)
     if len(empty_idx) == 0:
         ### Can safely return, cannot summon
-        return []
+        return [], []
 
     target_slot_idx = np.max(empty_idx)
     fteam[target_slot_idx] = str(chosen)

@@ -56,6 +56,45 @@ class TestEngineRules(unittest.TestCase):
         player.roll()
         self.assertEqual((len(player.shop.pets), len(player.shop.foods)), (3, 1))
 
+    def test_merge_keeps_all_experience(self):
+        def make(level, experience):
+            pet = Pet("fish")
+            pet.level, pet.experience = level, experience
+            return pet
+
+        base = {1: 0, 2: 2, 3: 5}
+        states = [(1, 0), (1, 1), (2, 0), (2, 1), (2, 2)]
+        for a in states:
+            for b in states:
+                player = Player(team=Team([make(*a), make(*b)]))
+                shop_size = len(player.shop)
+                player.combine(0, 1)
+                pet = player.team[0].pet
+                total = min(5, base[a[0]] + a[1] + base[b[0]] + b[1] + 1)
+                with self.subTest(a=a, b=b):
+                    self.assertEqual(base[pet.level] + pet.experience, total)
+                    self.assertTrue(player.team[1].empty)
+                    ### A new shop pet only appears for a real levelup
+                    levelup = pet.level > max(a[0], b[0])
+                    self.assertEqual(len(player.shop) - shop_size, int(levelup))
+
+    def test_levelup_pets_in_shop(self):
+        player = Player()
+        player.shop.shop_attack = 2
+        player.shop.levelup()
+        player.shop.levelup()
+        kinds = [slot.slot_type for slot in player.shop]
+        self.assertEqual(kinds, ["pet"] * 3 + ["levelup"] * 2 + ["food"])
+        pet = player.shop[3].obj
+        self.assertEqual(data["pets"][pet.name]["tier"], 2)
+        self.assertEqual(pet.attack, data["pets"][pet.name]["baseAttack"] + 2)
+
+        ### A frozen one is kept, the other one disappears when rolling
+        player.shop[3].freeze()
+        player.roll()
+        self.assertEqual(player.shop.pets.count(pet), 1)
+        self.assertEqual((len(player.shop.pets), len(player.shop.foods)), (3, 1))
+
     def test_frozen_food_survives_levelup_and_new_turn(self):
         player = Player()
         food_slot = player.shop[3]
@@ -109,6 +148,19 @@ class TestBattleCrashes(unittest.TestCase):
         self.assertNotEqual(summoned.name, "pet-spider")
         self.assertIs(summoned.shop, player.shop)
         self.assertIs(summoned.player, player)
+
+    def test_eagle_summon_with_tiger_and_full_team(self):
+        team = Team(["eagle", "tiger", "fish", "fish", "fish"])
+        Battle(team, Team(["dragon"])).battle()
+
+    def test_butterfly_ignores_other_summons(self):
+        team = Team(["fish", "butterfly"])
+        butterfly = team[1].pet
+        activated, _, _ = butterfly.friend_summoned_trigger(team[0].pet)
+        self.assertFalse(activated)
+
+    def test_lone_butterfly(self):
+        Battle(Team(["butterfly"]), Team(["fish"])).battle()
 
 
 @unittest.skipIf(SuperAutoPetsEnv is None, "gymnasium is not installed")
@@ -181,6 +233,121 @@ class TestSapEnv(unittest.TestCase):
             env.opponent_team = Team(opponent)
             env.step(env.END_TURN)
             self.assertIs(env.player.lf_winner, expected)
+
+    def test_levelup_pet_is_visible_and_buyable(self):
+        env = SuperAutoPetsEnv()
+        env.reset(seed=0)
+        env.player.team = Team(["fish", "fish", "fish"])
+        env.player.team.player = env.player
+        for other in (1, 2):
+            obs, *_ = env.step(env.MOVE_START + env.move_pairs.index((other, 0)))
+        slot = env._get_shop_pet_slots()[3]
+        self.assertEqual(slot.slot_type, "levelup")
+        start = env.TEAM_SIZE * env.team_slot_dim + 3 * env.shop_pet_dim
+        seen = np.flatnonzero(obs[start : start + env.num_pets])
+        self.assertEqual([env.pet_names[i] for i in seen], [slot.obj.name])
+        self.assertEqual(obs.shape, (env.obs_dim,))
+
+        mask = env.action_masks()
+        buy = env.BUY_PET_START + 3 * env.TEAM_SIZE + 4
+        self.assertTrue(mask[buy] and mask[env.FREEZE_START + 3])
+        env.step(buy)
+        self.assertIs(env.player.team[4].pet, slot.obj)
+        self.assertEqual(env.player.gold, 7)
+
+    def test_merge_in_env(self):
+        env = self.make_env(["fish", "ant", "fish"])
+        high = env.player.team[0].pet
+        high.level = 2
+        env.step(env.MOVE_START + env.move_pairs.index((0, 2)))
+        self.assertEqual(self.names(env)[:3], ["pet-none", "pet-ant", "pet-fish"])
+        merged = env.player.team[2].pet
+        self.assertEqual((merged.level, merged.experience), (2, 1))
+
+        ### Level 3 pets only move, they never merge
+        env = self.make_env(["fish", "fish"])
+        env.player.team[0].pet.level = 3
+        env.step(env.MOVE_START + env.move_pairs.index((0, 1)))
+        self.assertEqual(len(env.player.team), 2)
+
+    def test_free_actions_are_limited(self):
+        env = self.make_env(["fish", "ant", "fish"], ["pig"])
+        move = env.MOVE_START + env.move_pairs.index((0, 1))
+        merge = env.MOVE_START + env.move_pairs.index((0, 2))
+        for _ in range(env.MAX_FREE_ACTIONS_PER_TURN):
+            _, reward, *_ = env.step(move)
+            self.assertAlmostEqual(reward, -env.FREE_ACTION_PENALTY)
+        mask = env.action_masks()
+        self.assertFalse(mask[env.FREEZE_START : env.FREEZE_END].any())
+        self.assertFalse(mask[move])
+        ### Merging, buying and rolling are still possible
+        self.assertEqual(self.names(env)[:3], ["pet-fish", "pet-ant", "pet-fish"])
+        self.assertTrue(mask[merge] and mask[env.ROLL] and mask[env.BUY_PET_START + 3])
+        _, reward, *_ = env.step(merge)
+        self.assertEqual(reward, 0)
+        env.step(env.END_TURN)
+        self.assertTrue(env.action_masks()[env.FREEZE_START])
+
+    def opponent_names(self, env, obs):
+        start = env.obs_dim - env.global_dim - env.TEAM_SIZE * env.team_slot_dim
+        names = []
+        for i in range(env.TEAM_SIZE):
+            species = obs[start + i * env.team_slot_dim :][: env.num_pets]
+            names += [env.pet_names[j] for j in np.flatnonzero(species)]
+        return names
+
+    def test_only_previous_opponent_is_observed(self):
+        env = self.make_env(["fish"])
+        teams = iter([Team(["pig", "ant"]), Team(["horse"])])
+        env._get_opponent_team = lambda: next(teams)
+        obs, _ = env.reset()
+        self.assertEqual(self.opponent_names(env, obs), [])
+        obs, *_ = env.step(env.END_TURN)
+        self.assertEqual(self.opponent_names(env, obs), ["pet-pig", "pet-ant"])
+
+    def test_survivor_reward_counts_survivors(self):
+        ### Dragon beats both fish without fainting: +1 win, +0.1 for 1 vs 0 left
+        env = self.make_env(["dragon"])
+        env.set_shaping_weight(0)
+        env.opponent_team = Team(["fish", "fish"])
+        _, reward, *_ = env.step(env.END_TURN)
+        self.assertAlmostEqual(reward, 1.1)
+        dragon = env.player.team[0].pet
+        self.assertEqual(env.pet_battle_stats[id(dragon)][0], 1)
+        for slot in env.last_opponent_team:
+            if not slot.empty:
+                self.assertEqual(env.opp_battle_stats[id(slot.pet)][0], 0)
+
+    def test_generated_teams(self):
+        env = self.make_env(["fish"])
+        for turn in range(1, 16):
+            for _ in range(20):
+                for slot in env._generate_random_team(turn):
+                    if slot.empty:
+                        continue
+                    info = data["pets"][slot.pet.name]
+                    self.assertIn("StandardPack", info["packs"])
+                    self.assertEqual(
+                        slot.pet._attack - info["baseAttack"],
+                        {1: 0, 2: 2, 3: 5}[slot.pet.level],
+                    )
+
+    def test_battle_crash_is_reported(self):
+        import sap_env
+
+        class BrokenBattle(Battle):
+            def battle(self):
+                raise ValueError("broken")
+
+        env = self.make_env(["fish"])
+        env.set_shaping_weight(0)
+        original, sap_env.Battle = sap_env.Battle, BrokenBattle
+        try:
+            with self.assertWarns(RuntimeWarning):
+                _, reward, *_ = env.step(env.END_TURN)
+        finally:
+            sap_env.Battle = original
+        self.assertEqual((env.battle_errors, reward), (1, 0))
 
 
 if __name__ == "__main__":

@@ -179,7 +179,8 @@ def train(
         done = terminated or truncated
         next_mask = env.action_masks()
 
-        buffer.add(obs, action, reward, next_obs, done, next_mask)
+        # Only a real ending stops bootstrapping; hitting max_turns does not
+        buffer.add(obs, action, reward, next_obs, terminated, next_mask)
         ep_reward += reward
         obs = next_obs
 
