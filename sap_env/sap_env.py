@@ -461,6 +461,34 @@ class SuperAutoPetsEnv(gym.Env):
     # Battle & Turn Execution
     # ------------------------------------------------------------------
     def _execute_end_turn(self):
+        shaping_reward = self._end_shopping()
+
+        # Save a snapshot of the player's current team into this turn's pool
+        if self.record_snapshots and any(
+            not self._is_empty_pet(slot.obj) for slot in self.player.team.slots
+        ):
+            self.opponent_pool[self.player.turn].append(copy.deepcopy(self.player.team))
+
+        fight = self._run_battle(self.player.team, self.opponent_team)
+        core_reward = self._apply_battle(fight, self.opponent_team)
+        terminated = False
+
+        # Terminal run completion rewards
+        if self.player.wins >= 10:
+            core_reward += 5.0
+            terminated = True
+        elif self.player.lives <= 0:
+            core_reward -= 5.0
+            terminated = True
+        else:
+            self._start_next_turn()
+            self.opponent_team = self._get_opponent_team()
+
+        total_reward = core_reward + (self.shaping_weight * shaping_reward)
+        return total_reward, terminated
+
+    def _end_shopping(self) -> float:
+        """Runs end-of-turn abilities and returns the shaping reward."""
         # ---- Pre-battle annealed shaping ----
         shaping_reward = 0.0
 
@@ -485,24 +513,13 @@ class SuperAutoPetsEnv(gym.Env):
 
         # End-of-turn abilities fire after shopping, before the battle
         self.player.end_turn()
+        return shaping_reward
 
-        # ---- Run Battle ----
-        p_team_live = [self.player.team.slots[i].obj for i in range(self.TEAM_SIZE)]
-        o_team_live = [self.opponent_team.slots[i].obj for i in range(self.TEAM_SIZE)]
-
-        # Save a snapshot of the player's current team into this turn's pool
-        if self.record_snapshots and any(
-            not self._is_empty_pet(p) for p in p_team_live
-        ):
-            self.opponent_pool[self.player.turn].append(copy.deepcopy(self.player.team))
-
-        p_team_copy = copy.deepcopy(self.player.team)
-        o_team_copy = copy.deepcopy(self.opponent_team)
-
-        battle = Battle(p_team_copy, o_team_copy)
+    def _run_battle(self, team0, team1) -> dict:
+        """Lets copies of two teams fight. The winner is 0, 1 or 2 for a draw."""
+        battle = Battle(copy.deepcopy(team0), copy.deepcopy(team1))
         # Battle fights on its own copies; keep them to see who survives
-        p_fighters = [slot.obj for slot in battle.t0.slots]
-        o_fighters = [slot.obj for slot in battle.t1.slots]
+        fighters = [[slot.obj for slot in t.slots] for t in (battle.t0, battle.t1)]
         crashed = False
         try:
             winner = battle.battle()
@@ -513,23 +530,43 @@ class SuperAutoPetsEnv(gym.Env):
             self.battle_errors += 1
             warnings.warn(
                 f"sapai battle crashed ({e!r}), scored as a draw.\n"
-                f"{self.player.team}\n{self.opponent_team}",
+                f"{team0}\n{team1}",
                 RuntimeWarning,
             )
+        return {
+            "battle": battle,
+            "fighters": fighters,
+            "winner": winner,
+            "crashed": crashed,
+        }
+
+    def _apply_battle(self, fight, opponent_team, side: int = 0) -> float:
+        """
+        Updates wins, lives and everything the agent sees about the last battle.
+        side is the player's team in the battle, 0 or 1. Returns the core reward.
+        """
+        battle, winner = fight["battle"], fight["winner"]
+        teams_after = (battle.t0, battle.t1)
+        other = 1 - side
 
         # Record per-pet battle stats (keyed by live pet object ID)
-        self._update_battle_stats(battle, p_team_live, p_fighters, self.pet_battle_stats, team_idx=0)
-        self._update_battle_stats(battle, o_team_live, o_fighters, self.opp_battle_stats, team_idx=1)
+        p_team_live = [slot.obj for slot in self.player.team.slots]
+        o_team_live = [slot.obj for slot in opponent_team.slots]
+        self._update_battle_stats(
+            battle, p_team_live, fight["fighters"][side], self.pet_battle_stats, team_idx=side
+        )
+        self._update_battle_stats(
+            battle, o_team_live, fight["fighters"][other], self.opp_battle_stats, team_idx=other
+        )
 
         # ---- Core Rewards (always active) ----
         core_reward = 0.0
-        terminated = False
 
-        if winner == 0:  # Player won
+        if winner == side:  # Player won
             self.player.wins += 1
             self.last_battle_outcome = "win"
             core_reward += 1.0
-        elif winner == 1:  # Opponent won
+        elif winner == other:  # Opponent won
             self.player.lives -= 1
             self.last_battle_outcome = "loss"
             core_reward -= 1.0
@@ -538,28 +575,19 @@ class SuperAutoPetsEnv(gym.Env):
 
         # Surviving pet differential: ranges from -0.5 to +0.5
         self.last_survivors = None
-        if not crashed:
-            my_survivors = self._count_survivors(battle.t0)
-            opp_survivors = self._count_survivors(battle.t1)
+        if not fight["crashed"]:
+            my_survivors = self._count_survivors(teams_after[side])
+            opp_survivors = self._count_survivors(teams_after[other])
             self.last_survivors = (my_survivors, opp_survivors)
             core_reward += 0.1 * (my_survivors - opp_survivors)
 
-        self.last_opponent_team = self.opponent_team
+        self.last_opponent_team = opponent_team
+        return core_reward
 
-        # Terminal run completion rewards
-        if self.player.wins >= 10:
-            core_reward += 5.0
-            terminated = True
-        elif self.player.lives <= 0:
-            core_reward -= 5.0
-            terminated = True
-        else:
-            # sapai expects True (win), False (loss) or None (draw)
-            self.player.start_turn({0: True, 1: False}.get(winner))
-            self.opponent_team = self._get_opponent_team()
-
-        total_reward = core_reward + (self.shaping_weight * shaping_reward)
-        return total_reward, terminated
+    def _start_next_turn(self):
+        # sapai expects True (win), False (loss) or None (draw)
+        won = {"win": True, "loss": False}.get(self.last_battle_outcome)
+        self.player.start_turn(won)
 
     def _parse_slot_str(self, slot_str: str):
         """Parses '< Slot pet-ant 2-1 none 1-0 >' into a dict, or None if EMPTY."""

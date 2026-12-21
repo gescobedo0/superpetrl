@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Super Auto Pets vs. bot</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --ink:#26312b; --dim:#5f6d65; --bg:#e9f0e4; --card:#fff; --line:#c3cfbd; --go:#2c6e49; --pick:#d9822b; --ice:#3d8fc4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.4 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px; }
+  header, .bar, .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  header { justify-content: space-between; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 15px; margin: 20px 0 8px; }
+  h2 small { color: var(--dim); font-weight: 400; }
+  .bar { margin-top: 14px; gap: 8px 22px; font-variant-numeric: tabular-nums; }
+  .bar b { font-size: 19px; }
+  button, select { font: inherit; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
+  button { cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.main { background: var(--go); border-color: var(--go); color: #fff; }
+  :focus-visible { outline: 3px solid var(--ice); outline-offset: 2px; }
+  .card { width: 104px; height: 128px; padding: 6px 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: space-between; }
+  .card.empty { border-style: dashed; background: transparent; color: var(--dim); justify-content: center; font-size: 13px; }
+  button.card:disabled { opacity: 1; }
+  .card .pic { font-size: 36px; line-height: 1.15; }
+  .card .name { font-size: 12px; line-height: 1.15; }
+  .card .stats { font-size: 14px; font-weight: 600; white-space: nowrap; }
+  .card .tag { font-size: 11px; color: var(--dim); min-height: 15px; line-height: 15px; white-space: nowrap; }
+  .card.selected { border-color: var(--pick); box-shadow: 0 0 0 3px var(--pick); }
+  .card.target { border-color: var(--go); box-shadow: 0 0 0 2px var(--go); }
+  .card.frozen { background: #dceefa; border-color: var(--ice); }
+  .small .card { width: 84px; height: 112px; }
+  .small .card .pic { font-size: 28px; }
+  .gap { width: 14px; }
+  #detail { min-height: 92px; margin-top: 16px; padding: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  #detail p { margin: 0 0 8px; }
+  #error { color: #a3261d; min-height: 22px; margin: 6px 0 0; }
+  dialog { border: 0; border-radius: 14px; padding: 18px; width: min(960px, 96vw); max-width: none; color: var(--ink); }
+  dialog::backdrop { background: #26312b; /* Opaque, as the page already shows the result */ }
+  .arena { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center; margin: 14px 0; }
+  .arena .row { flex-wrap: nowrap; gap: 4px; min-width: 0; }
+  .arena .row:first-child { justify-content: flex-end; }
+  .arena .card { height: 116px; flex: 0 1 82px; min-width: 0; padding: 4px 1px; }
+  .arena .card .pic { font-size: 28px; }
+  .arena .card .tag { white-space: normal; line-height: 12px; }
+  .arena .card.empty { visibility: hidden; }
+  #events { min-height: 110px; margin: 0; padding-left: 20px; font-size: 14px; }
+  @media (max-width: 700px) {
+    main .row { gap: 6px; }
+    main .card { width: calc(20% - 5px); }
+    .gap { display: none; }
+    .arena { grid-template-columns: 1fr; }
+    .arena .row, .arena .row:first-child { justify-content: center; }
+    .arena > span { text-align: center; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Super Auto Pets vs. bot</h1>
+    <div class="row">
+      <label>Opponent <select id="opponent"></select></label>
+      <label>Lives <select id="lives"><option>10</option><option>5</option><option>3</option></select></label>
+      <button id="new">New match</button>
+    </div>
+  </header>
+  <div class="bar" id="bar"></div>
+  <p id="error" role="alert"></p>
+
+  <h2>Your team <small>front of the team is on the right</small></h2>
+  <div class="row" id="team"></div>
+  <h2>Shop</h2>
+  <div class="row" id="shop"></div>
+  <div id="detail"></div>
+  <div class="bar">
+    <button id="roll">Roll (1 gold)</button>
+    <button id="end" class="main">End turn and fight</button>
+  </div>
+  <h2>Opponent's last team <small>front of the team is on the left</small></h2>
+  <div class="row small" id="enemy"></div>
+</main>
+
+<dialog id="battle">
+  <h1 id="battleTitle"></h1>
+  <div class="arena"><div class="row" id="left"></div><span>vs.</span><div class="row" id="right"></div></div>
+  <ul id="events" aria-live="polite"></ul>
+  <div class="bar">
+    <button id="prev">Back</button>
+    <button id="play">Pause</button>
+    <button id="next">Forward</button>
+    <button id="close" class="main">Skip to result</button>
+  </div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+let state, selected = null, busy = false;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function card(item, tag = "div") {
+  const node = el(tag, "card" + (item ? "" : " empty"));
+  if (!item) { node.textContent = "empty"; return node; }
+  const isPet = item.attack !== undefined;
+  const level = `Level ${item.level}` + (item.level < 3 ? ` (${item.experience}/${item.level + 1})` : "");
+  node.append(
+    el("span", "tag", item.cost === undefined ? level : `${item.cost} gold${item.frozen ? ", frozen" : ""}`),
+    el("span", "pic", item.emoji),
+    el("span", "name", item.name),
+    el("span", "stats", isPet ? `⚔${item.attack} ❤${item.health}` : ""),
+    el("span", "tag", item.status || ""));
+  node.title = `${item.name}: ${item.ability}`;
+  if (item.frozen) node.classList.add("frozen");
+  return node;
+}
+
+// The action that uses the selected card on a team slot, or null
+function actionOn(slot) {
+  if (!selected) return null;
+  const a = state.actions, { kind, i } = selected;
+  let action;
+  if (kind === "pet") action = a.buyPet + i * 5 + slot;
+  else if (kind === "food") {
+    if (!state.team[slot]) return null;
+    action = a.buyFood + i * 5 + (state.shopFoods[i].untargeted ? 0 : slot);
+  } else {
+    if (slot === i) return null;
+    action = a.move + a.movePairs.findIndex(([from, to]) => from === i && to === slot);
+  }
+  return state.legal.includes(action) ? action : null;
+}
+
+function select(kind, i) {
+  selected = selected && selected.kind === kind && selected.i === i ? null : { kind, i };
+  render();
+}
+
+function render() {
+  const s = state;
+  if ($("opponent").options.length === 0) {
+    $("opponent").append(...s.opponents.map(name => new Option(name, name)));
+    $("opponent").value = s.opponent;
+  }
+  $("bar").replaceChildren(...[["Turn", `${s.turn} of ${s.maxTurns}`], ["Gold", s.gold], ["Shop tier", s.tier],
+    ["Your lives", s.lives[0]], [`Lives of ${s.opponent}`, s.lives[1]]].map(([label, value]) => {
+      const node = el("span", "", label + " ");
+      node.append(el("b", "", value));
+      return node;
+    }));
+
+  // Slot 0 is the front of the team, shown on the right
+  $("team").replaceChildren(...s.team.map((pet, i) => {
+    const node = card(pet, "button"), action = actionOn(i);
+    if (selected && selected.kind === "team" && selected.i === i) node.classList.add("selected");
+    if (action !== null) node.classList.add("target");
+    node.disabled = s.finished || (!pet && action === null);
+    node.setAttribute("aria-label", `Team position ${i + 1}: ${pet ? `${pet.name}, ${pet.attack} attack, ${pet.health} health, level ${pet.level}` : "empty"}`);
+    node.onclick = () => action !== null ? act(action) : select("team", i);
+    return node;
+  }).reverse());
+
+  const offers = (items, kind) => items.flatMap((item, i) => {
+    if (!item) return [];
+    const node = card(item, "button");
+    if (selected && selected.kind === kind && selected.i === i) node.classList.add("selected");
+    node.disabled = s.finished;
+    node.onclick = () => select(kind, i);
+    return [node];
+  });
+  $("shop").replaceChildren(...offers(s.shopPets, "pet"), el("span", "gap"), ...offers(s.shopFoods, "food"));
+  $("enemy").replaceChildren(...(s.enemyTeam ? s.enemyTeam.map(pet => card(pet)) : [el("span", "", "You see it after the first battle.")]));
+  $("roll").disabled = busy || !s.legal.includes(s.actions.roll);
+  $("end").disabled = busy || s.finished;
+  renderDetail();
+}
+
+function renderDetail() {
+  const s = state, box = $("detail");
+  if (s.finished) {
+    box.replaceChildren(
+      el("p", "", s.winner === 2 ? "The match is a draw." : s.winner === 0 ? `You beat ${s.opponent}!` : `${s.opponent} wins the match.`),
+      el("span", "", `Battles won: you ${s.wins[0]}, ${s.opponent} ${s.wins[1]}. Start a new match at the top.`));
+    return;
+  }
+  if (!selected) {
+    box.replaceChildren(
+      el("p", "", "Click a pet or food in the shop, then a highlighted place in your team."),
+      el("span", "", "Click a pet in your team to move, merge or sell it."));
+    return;
+  }
+  const { kind, i } = selected;
+  const item = (kind === "pet" ? s.shopPets : kind === "food" ? s.shopFoods : s.team)[i];
+  const text = el("p");
+  text.append(el("b", "", item.name + ": "), item.ability);
+  const buttons = el("div", "row");
+  const add = (label, action) => {
+    const button = el("button", "", label);
+    button.disabled = !s.legal.includes(action);
+    button.onclick = () => act(action);
+    buttons.append(button);
+  };
+  if (kind === "team") add("Sell", s.actions.sell + i);
+  else {
+    if (item.untargeted) add("Buy", s.actions.buyFood + i * 5);
+    add(item.frozen ? "Unfreeze" : "Freeze", s.actions.freeze + i + (kind === "food" ? s.shopPets.length : 0));
+    if (item.cost > s.gold) buttons.append(el("span", "", "Not enough gold"));
+  }
+  box.replaceChildren(text, buttons);
+}
+
+async function send(path, body) {
+  if (busy) return null;
+  busy = true;
+  $("error").textContent = "";
+  try {
+    const response = await fetch(path, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    state = result;
+    selected = null;
+    return result;
+  } catch (error) {
+    $("error").textContent = error instanceof TypeError ? "The server is not responding. Is play.py still running?" : error.message;
+    return null;
+  } finally {
+    busy = false;
+    if (state) render();
+  }
+}
+const act = action => send("/api/act", { action });
+
+// Battle replay
+let frames = [], frame = 0, timer = null, result = "";
+function showFrame(i) {
+  frame = Math.max(0, Math.min(i, frames.length - 1));
+  const { teams, events } = frames[frame], last = frame === frames.length - 1;
+  $("left").replaceChildren(...teams[0].map(pet => card(pet)).reverse());
+  $("right").replaceChildren(...teams[1].map(pet => card(pet)));
+  $("events").replaceChildren(...events.map(text => el("li", "", text)));
+  $("battleTitle").textContent = last
+    ? { win: "You won this battle", loss: "You lost this battle", draw: "This battle is a draw" }[result]
+    : `Battle, step ${frame + 1} of ${frames.length}`;
+  $("prev").disabled = frame === 0;
+  $("next").disabled = last;
+  $("close").textContent = last ? "Continue" : "Skip to result";
+  if (last) pause();
+}
+function pause() { clearInterval(timer); timer = null; $("play").textContent = "Play"; }
+function play() {
+  if (frames.length < 2) return;
+  if (frame === frames.length - 1) showFrame(0);
+  timer = setInterval(() => showFrame(frame + 1), 1500);
+  $("play").textContent = "Pause";
+}
+$("play").onclick = () => timer ? pause() : play();
+$("prev").onclick = () => { pause(); showFrame(frame - 1); };
+$("next").onclick = () => { pause(); showFrame(frame + 1); };
+$("close").onclick = () => frame === frames.length - 1 ? $("battle").close() : showFrame(frames.length - 1);
+$("battle").onclose = pause;
+
+$("roll").onclick = () => act(state.actions.roll);
+$("end").onclick = async () => {
+  const response = await send("/api/end", {});
+  if (!response) return;
+  frames = response.battle.frames;
+  result = response.battle.result;
+  $("battle").showModal();
+  pause();
+  showFrame(0);
+  play();
+};
+$("new").onclick = () => {
+  if (state && !state.finished && state.turn > 1 && !confirm("Give up the current match?")) return;
+  send("/api/new", { opponent: $("opponent").value, lives: Number($("lives").value) });
+};
+send("/api/state");
+</script>
+</body>
+</html>
