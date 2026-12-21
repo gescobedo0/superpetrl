@@ -368,7 +368,7 @@ def favorite_pets(games, n=5):
     counts = Counter(name for turn in turns for name in set(turn["pets"]))
     # Break ties by name to keep the output reproducible
     ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:n]
-    return {name.removeprefix("pet-"): 100 * c / len(turns) for name, c in ranked}
+    return {re.sub(r"^pet-", "", name): 100 * c / len(turns) for name, c in ranked}
 
 
 def format_report(summaries, favorites):
@@ -451,7 +451,8 @@ def bot_labels(bots):
         model, seed, name = (["", ""] + parts)[-3:]
         if model in MODELS and seed.startswith("seed_"):
             # Trained with sap_dqn.py: "classic_s42" or "classic_s42_step_50000"
-            name = name.removeprefix("dqn_").removeprefix("final")
+            name = re.sub(r"^dqn_", "", name)
+            name = re.sub(r"^final", "", name)
             return "_".join(filter(None, [model, seed.replace("seed_", "s"), name]))
         return "/".join(parts[-1 - folders :])
 
@@ -461,6 +462,30 @@ def bot_labels(bots):
         if len(set(labels)) == len(bots):
             return labels
     return bots
+
+
+OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evaluate_outputs")
+
+
+def safe_filename(text: str) -> str:
+    """Replaces characters that are invalid in filenames."""
+    return re.sub(r"[^a-zA-Z0-9._-]+", "_", text).strip("_")
+
+
+def build_output_path(args, labels) -> str:
+    """Builds a filename inside evaluate_outputs/ based on the evaluation inputs."""
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    opp_label = (
+        "generated" if args.opponent == "generated" else bot_labels([args.opponent])[0]
+    )
+    parts = [
+        "_".join(labels),
+        f"opp-{opp_label}",
+        f"g{args.games}",
+        f"seed{args.seed}",
+    ]
+    filename = safe_filename("_".join(parts)) + ".txt"
+    return os.path.join(OUTPUT_DIR, filename)
 
 
 def main(argv=None):
@@ -475,15 +500,24 @@ def main(argv=None):
             args.opponent, [seed + 500_000 for seed in seeds], args.workers
         )
 
+    labels = bot_labels(args.bots)
     summaries, favorites = {}, {}
-    for bot, label in zip(args.bots, bot_labels(args.bots)):
+    for bot, label in zip(args.bots, labels):
         print(f"Playing {args.games} games with {bot}...", file=sys.stderr)
         games = play_games(bot, seeds, opponents, args.workers)
         summaries[label] = summarize(games)
         favorites[label] = favorite_pets(games)
 
-    print(f"\nOpponents: {args.opponent}, seed: {args.seed}\n")
-    print(format_report(summaries, favorites))
+    report = (
+        f"Opponents: {args.opponent}, seed: {args.seed}\n\n"
+        + format_report(summaries, favorites)
+    )
+    print(f"\n{report}")
+
+    out_path = build_output_path(args, labels)
+    with open(out_path, "w") as f:
+        f.write(report + "\n")
+    print(f"\nSaved evaluation output to {out_path}", file=sys.stderr)
 
     if args.json:
         result = {
