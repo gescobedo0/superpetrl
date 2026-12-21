@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from sapai import Team
 from sapai.pets import Pet
 from networks import load_network
-from sap_dqn import CHECKPOINT_DIR, MODELS, select_action
+from sap_dqn import CHECKPOINT_DIR, MODELS as TRAINED_MODELS, select_action
 from sap_env import SuperAutoPetsEnv
 
 
@@ -106,6 +106,7 @@ def load_model_bot(path, env):
 
 
 BOTS = {"random": random_bot, "scripted": scripted_bot}
+MODELS = [*TRAINED_MODELS, "finetuned"]  # The last one is made with finetune.py
 
 
 def find_trained(model):

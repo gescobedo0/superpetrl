@@ -332,21 +332,59 @@ class TestSapEnv(unittest.TestCase):
                         {1: 0, 2: 2, 3: 5}[slot.pet.level],
                     )
 
+    def test_battle_stats(self):
+        env = self.make_env(["cricket", "fish"])
+        cricket, fish = [slot.pet for slot in env.player.team][:2]
+        fish._attack, fish._health = 5, 10
+        enemy = Pet("fish")
+        enemy._attack, enemy._health = 3, 7
+        fight = env._run_battle(env.player.team, Team([enemy]))
+        env._apply_battle(fight, Team([enemy]))
+        ### Cricket (1/2) and its zombie (1/1) faint, then fish (5/10) wins
+        stats = env.pet_battle_stats[id(cricket)]
+        np.testing.assert_allclose(stats[:6], [0, 1 / 50, 2 / 50, 0, 0.1, 0], atol=1e-6)
+        summoned = 6 + env.pet_to_idx["pet-zombie-cricket"]
+        self.assertAlmostEqual(float(stats[summoned]), 0.2, places=5)
+        self.assertAlmostEqual(float(stats[6:].sum()), 0.2, places=5)
+        stats = env.pet_battle_stats[id(fish)]
+        np.testing.assert_allclose(stats[:6], [1, 5 / 50, 3 / 50, 0.2, 0.1, 0], atol=1e-6)
+
+    def test_shop_inputs(self):
+        env = SuperAutoPetsEnv()
+        env.reset(seed=0)
+        start = 5 * env.team_slot_dim + 6 * env.shop_pet_dim + 2 * env.shop_food_dim
+        self.assertAlmostEqual(float(env._get_obs()[start]), 1 / 6, places=5)
+        for _ in range(2):
+            env.player.end_turn()
+            env.player.start_turn()
+        env.player.shop.shop_attack = 2
+        self.assertAlmostEqual(float(env._get_obs()[start]), 2 / 6, places=5)
+        self.assertAlmostEqual(float(env._get_obs()[start + 2]), 2 / 50, places=5)
+
+    def test_endless_battle_is_a_draw(self):
+        env = self.make_env(["fish"])
+        pets = [Pet("fish"), Pet("fish")]
+        for pet in pets:
+            pet._attack = 0
+        with self.assertWarnsRegex(RuntimeWarning, "does not end"):
+            fight = env._run_battle(*(Team([pet]) for pet in pets))
+        self.assertEqual((fight["winner"], fight["crashed"]), (2, True))
+
     def test_battle_crash_is_reported(self):
         import sap_env
 
-        class BrokenBattle(Battle):
-            def battle(self):
+        class BrokenBattle(sap_env.RecordedBattle):
+            def attack(self, battle_iter):
                 raise ValueError("broken")
 
         env = self.make_env(["fish"])
         env.set_shaping_weight(0)
-        original, sap_env.Battle = sap_env.Battle, BrokenBattle
+        original, sap_env.RecordedBattle = sap_env.RecordedBattle, BrokenBattle
         try:
             with self.assertWarns(RuntimeWarning):
                 _, reward, *_ = env.step(env.END_TURN)
         finally:
-            sap_env.Battle = original
+            sap_env.RecordedBattle = original
         self.assertEqual((env.battle_errors, reward), (1, 0))
 
 

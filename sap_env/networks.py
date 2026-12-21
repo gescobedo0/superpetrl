@@ -197,10 +197,47 @@ class AttentionQNetwork(nn.Module):
 NETWORKS = {"mlp": QNetwork, "attention": AttentionQNetwork}
 
 
+# 1: battle stats (except survival), shop tier and shop bonuses never changed
+# 2: all inputs work
+INPUTS_VERSION = 2
+
+
+@torch.no_grad()
+def convert_old_inputs(q_net):
+    """
+    Makes a network that was trained with version 1 of the inputs ignore those
+    that never changed, so that it plays like before. Their weights were never
+    trained. They become 0, from where they can be learned in further training.
+    """
+    if isinstance(q_net, AttentionQNetwork):
+        first = q_net.global_encoder
+        tier = 0
+        q_net.battle_encoder.weight[:, 1:] = 0
+    else:
+        first = q_net.net[0]
+        pet, battle, team = 104, 96, 5  # Layout of the observation in version 1
+        slot = pet + battle
+        tier = team * slot + 6 * (pet + 2) + 2 * 20
+        if first.in_features != tier + 4 + team * slot + 7:
+            return  # Not made for this environment
+        for start in [0, tier + 4]:  # Own team and opponent
+            for i in range(team):
+                begin = start + i * slot + pet
+                first.weight[:, begin + 1 : begin + battle] = 0
+    first.bias += first.weight[:, tier] / 6  # The tier always was 1 of 6
+    first.weight[:, tier] = 0
+    first.weight[:, tier + 2 : tier + 4] = 0  # Attack and health bonus
+
+
 def save_network(q_net, path):
     network = next(name for name, cls in NETWORKS.items() if type(q_net) is cls)
     torch.save(
-        {"network": network, "config": q_net.config, "weights": q_net.state_dict()},
+        {
+            "network": network,
+            "inputs": INPUTS_VERSION,
+            "config": q_net.config,
+            "weights": q_net.state_dict(),
+        },
         path,
     )
 
@@ -216,4 +253,6 @@ def load_network(path):
         hidden_dim, obs_dim = weights["net.0.weight"].shape
         q_net = QNetwork(obs_dim, weights["net.8.weight"].shape[0], hidden_dim)
     q_net.load_state_dict(weights)
+    if "network" not in checkpoint or checkpoint.get("inputs", 1) < 2:
+        convert_old_inputs(q_net)
     return q_net.eval()

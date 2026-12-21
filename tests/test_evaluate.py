@@ -184,7 +184,8 @@ class TestEvaluate(unittest.TestCase):
             args += ["--opponent", "scripted", "--json", output]
             with contextlib.redirect_stdout(io.StringIO()) as stdout:
                 with contextlib.redirect_stderr(io.StringIO()):
-                    evaluate.main(args)
+                    with mock.patch.object(evaluate, "OUTPUT_DIR", folder):
+                        evaluate.main(args)
             self.assertIn("Gold wasted", stdout.getvalue())
             with open(output) as f:
                 self.assertEqual(list(json.load(f)["bots"]), ["scripted", "model"])

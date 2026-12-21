@@ -10,7 +10,37 @@ from gymnasium import spaces
 from sapai import Player, Team, Battle, Pet
 from sapai.data import data as sapai_data
 
-SLOT_RE = re.compile(r"<\s*Slot\s+(pet-[^\s]+)\s+(\d+)-(\d+)\s+([^\s]+)\s+(\d+)-(\d+)\s*>")
+PET_NAME_RE = re.compile(r"pet-[a-z-]*[a-z]")
+
+
+class RecordedBattle(Battle):
+    """
+    Remembers every step of the battle as (name, teams), with (pet, attack,
+    health) for all pets of a team, starting from the front.
+    """
+
+    MAX_ATTACKS = 200  # Far more than any normal battle
+
+    def _record(self, name):
+        teams = [
+            [(s.pet, s.pet.attack, s.pet.health) for s in team if not s.empty]
+            for team in (self.t0, self.t1)
+        ]
+        self.steps.append((name, teams))
+
+    def start(self):
+        self.steps = []
+        self._record("init")
+        super().start()
+        self._record("start")
+
+    def attack(self, battle_iter):
+        if battle_iter >= self.MAX_ATTACKS:
+            # Reported and scored as a draw, instead of blocking the training
+            raise RuntimeError("the battle does not end")
+        result = super().attack(battle_iter)
+        self._record(f"attack {battle_iter}")
+        return result
 
 # Non-targeted food items in Super Auto Pets (masked to slot 0 only)
 NON_TARGETED_FOODS = {
@@ -398,10 +428,10 @@ class SuperAutoPetsEnv(gym.Env):
 
         # 4. Shop-Wide Modifiers
         shop_global = np.array([
-            np.clip(getattr(self.player.shop, "tier", 1) / 6.0, 0.0, 1.0),
+            np.clip(self.player.shop.tier_avail / 6.0, 0.0, 1.0),
             np.clip(getattr(self.player.shop, "roll_cost", 1) / 5.0, 0.0, 1.0),
-            np.clip(getattr(self.player.shop, "attack_bonus", 0) / 50.0, 0.0, 1.0),
-            np.clip(getattr(self.player.shop, "health_bonus", 0) / 50.0, 0.0, 1.0),
+            np.clip(self.player.shop.shop_attack / 50.0, 0.0, 1.0),
+            np.clip(self.player.shop.shop_health / 50.0, 0.0, 1.0),
         ], dtype=np.float32)
         parts.append(shop_global)
 
@@ -517,7 +547,7 @@ class SuperAutoPetsEnv(gym.Env):
 
     def _run_battle(self, team0, team1) -> dict:
         """Lets copies of two teams fight. The winner is 0, 1 or 2 for a draw."""
-        battle = Battle(copy.deepcopy(team0), copy.deepcopy(team1))
+        battle = RecordedBattle(copy.deepcopy(team0), copy.deepcopy(team1))
         # Battle fights on its own copies; keep them to see who survives
         fighters = [[slot.obj for slot in t.slots] for t in (battle.t0, battle.t1)]
         crashed = False
@@ -589,140 +619,71 @@ class SuperAutoPetsEnv(gym.Env):
         won = {"win": True, "loss": False}.get(self.last_battle_outcome)
         self.player.start_turn(won)
 
-    def _parse_slot_str(self, slot_str: str):
-        """Parses '< Slot pet-ant 2-1 none 1-0 >' into a dict, or None if EMPTY."""
-        if not isinstance(slot_str, str) or "EMPTY" in slot_str:
-            return None
-        m = SLOT_RE.search(slot_str)
-        if not m:
-            return None
-        return {
-            "name": m.group(1),
-            "attack": int(m.group(2)),
-            "health": int(m.group(3)),
-            "status": m.group(4),
-            "level": int(m.group(5)),
-            "xp": int(m.group(6)),
-        }
-
     def _update_battle_stats(self, battle, live_pets, fighters, target_dict, team_idx: int):
         """
-        Diffs consecutive snapshots in battle.battle_history (e.g. 'init', 'start',
-        'attack 0', 'attack 1', ...) to populate per-pet telemetry keyed by id(live_pet):
+        Compares the recorded steps of a battle to populate per-pet telemetry,
+        keyed by id(live_pet):
           vec[0]: survived (0 or 1)
-          vec[1]: damage_dealt / 50.0
-          vec[2]: damage_taken / 50.0
-          vec[3]: kills / 5.0
-          vec[4]: attacks_made / 10.0
-          vec[5]: ability_triggers / 10.0 (approx from stat/status/summon deltas)
+          vec[1]: damage dealt in attacks / 50.0
+          vec[2]: damage taken / 50.0
+          vec[3]: kills in attacks / 5.0
+          vec[4]: attacks made / 10.0
+          vec[5]: steps with a gain in attack or health / 10.0
           vec[6 : 6 + num_pets]: summon_counts[pet_idx] / 5.0
         """
         target_dict.clear()
-
-        # Initialize output vectors for each live pet slot
-        slot_vecs = []
-        for i, live_pet in enumerate(live_pets):
+        vecs = {}  # Keyed by id(fighter), the copy of the pet that fought
+        for live_pet, fighter in zip(live_pets, fighters):
             if self._is_empty_pet(live_pet):
-                slot_vecs.append(None)
                 continue
             vec = np.zeros(self.battle_stat_dim, dtype=np.float32)
             team_after = battle.t0 if team_idx == 0 else battle.t1
-            if fighters[i].health > 0 and team_after.check_friend(fighters[i]):
+            if fighter.health > 0 and team_after.check_friend(fighter):
                 vec[0] = 1.0  # survived
             target_dict[id(live_pet)] = vec
-            slot_vecs.append(vec)
+            vecs[id(fighter)] = vec
 
-        history = getattr(battle, "battle_history", {}) or {}
-        if not isinstance(history, dict) or not history:
-            return
+        for (_, before), (name, after) in zip(battle.steps, battle.steps[1:]):
+            phases = battle.battle_history.get(name)
+            if phases is None:
+                continue  # No attack, because the battle was already over
+            mine, enemy = before[team_idx], before[1 - team_idx]
+            mine_after = {id(pet): (attack, health) for pet, attack, health in after[team_idx]}
+            enemy_after = {id(pet) for pet, _, _ in after[1 - team_idx]}
 
-        # Keep Python 3.7+ insertion order: init -> start -> attack 0 -> attack 1 -> ...
-        phases = list(history.items())
-        opp_idx = 1 - team_idx
+            # The pets in front attack each other
+            if name.startswith("attack") and mine and enemy and id(mine[0][0]) in vecs:
+                vec = vecs[id(mine[0][0])]
+                vec[1] += mine[0][1] / 50.0
+                vec[4] += 1 / 10.0
+                if id(enemy[0][0]) not in enemy_after:
+                    vec[3] += 1 / 5.0
 
-        # Track raw counts by initial team slot index (0..4)
-        raw = [
-            {
-                "dmg_dealt": 0.0,
-                "dmg_taken": 0.0,
-                "kills": 0.0,
-                "attacks": 0.0,
-                "triggers": 0.0,
-                "summons": {},
-            }
-            for _ in range(self.TEAM_SIZE)
-        ]
+            for pet, attack, health in mine:
+                if id(pet) not in vecs:
+                    continue  # Summoned during the battle
+                vec = vecs[id(pet)]
+                new_attack, new_health = mine_after.get(id(pet), (attack, 0))
+                vec[2] += max(0, health - new_health) / 50.0
+                if new_attack > attack or new_health > health:
+                    vec[5] += 1 / 10.0
 
-        prev_my = None
-        prev_opp = None
+            # The engine records summons by name, so prefer a pet that fainted
+            sources = sorted(mine, key=lambda entry: id(entry[0]) in mine_after)
+            for event in (e for phase in phases.values() for e in phase):
+                if not str(event[0]).startswith("Summon") or int(event[1][0]) != team_idx:
+                    continue
+                source = PET_NAME_RE.search(event[2]).group()
+                vec = next(
+                    (vecs[id(p)] for p, _, _ in sources if p.name == source and id(p) in vecs),
+                    None,
+                )
+                for summoned in PET_NAME_RE.findall(str(event[3])):
+                    if vec is not None and summoned in self.pet_to_idx:
+                        vec[6 + self.pet_to_idx[summoned]] += 1 / 5.0
 
-        for phase_name, snapshot in phases:
-            if not isinstance(snapshot, (list, tuple)) or len(snapshot) < 2:
-                continue
-
-            curr_my = [self._parse_slot_str(s) for s in snapshot[team_idx][:self.TEAM_SIZE]]
-            curr_opp = [self._parse_slot_str(s) for s in snapshot[opp_idx][:self.TEAM_SIZE]]
-
-            if prev_my is not None and prev_opp is not None:
-                is_attack_phase = str(phase_name).startswith("attack")
-
-                # Detect frontliner attacks on attack phases
-                if is_attack_phase:
-                    my_front = next((i for i, p in enumerate(prev_my) if p is not None), None)
-                    opp_front = next((i for i, p in enumerate(prev_opp) if p is not None), None)
-
-                    if my_front is not None and opp_front is not None:
-                        raw[my_front]["attacks"] += 1.0
-                        dmg_out = float(prev_my[my_front]["attack"])
-                        raw[my_front]["dmg_dealt"] += dmg_out
-
-                        # Check if opponent frontliner fainted this phase
-                        opp_after = curr_opp[opp_front]
-                        if opp_after is None or opp_after["health"] <= 0:
-                            raw[my_front]["kills"] += 1.0
-
-                # Track damage taken & summons by diffing each slot
-                for i in range(self.TEAM_SIZE):
-                    p_before = prev_my[i]
-                    p_after = curr_my[i]
-
-                    if p_before is not None and p_after is not None and p_before["name"] == p_after["name"]:
-                        # Same pet stayed in slot: check health drop
-                        hp_drop = p_before["health"] - p_after["health"]
-                        if hp_drop > 0:
-                            raw[i]["dmg_taken"] += float(hp_drop)
-                        # Stat gain / status change suggests an ability trigger
-                        elif p_after["attack"] > p_before["attack"] or p_after["health"] > p_before["health"]:
-                            raw[i]["triggers"] += 1.0
-
-                    elif p_before is not None and p_after is None:
-                        # Pet fainted / left slot
-                        raw[i]["dmg_taken"] += float(p_before["health"])
-
-                    elif p_before is not None and p_after is not None and p_before["name"] != p_after["name"]:
-                        # Original pet fainted and a new pet was summoned into its slot
-                        raw[i]["dmg_taken"] += float(p_before["health"])
-                        raw[i]["triggers"] += 1.0
-                        s_name = p_after["name"]
-                        if s_name in self.pet_to_idx:
-                            raw[i]["summons"][s_name] = raw[i]["summons"].get(s_name, 0.0) + 1.0
-
-            prev_my = curr_my
-            prev_opp = curr_opp
-
-        # Normalize and write into the live pet vectors
-        for i, vec in enumerate(slot_vecs):
-            if vec is None:
-                continue
-            s = raw[i]
-            vec[1] = np.clip(s["dmg_dealt"] / 50.0, 0.0, 1.0)
-            vec[2] = np.clip(s["dmg_taken"] / 50.0, 0.0, 1.0)
-            vec[3] = np.clip(s["kills"] / 5.0, 0.0, 1.0)
-            vec[4] = np.clip(s["attacks"] / 10.0, 0.0, 1.0)
-            vec[5] = np.clip(s["triggers"] / 10.0, 0.0, 1.0)
-            for s_name, count in s["summons"].items():
-                idx = self.pet_to_idx[s_name]
-                vec[6 + idx] = np.clip(count / 5.0, 0.0, 1.0)
+        for vec in vecs.values():
+            np.clip(vec, 0.0, 1.0, out=vec)
 
     # ------------------------------------------------------------------
     # Helpers: Shop Slots, Move-and-Shift, Merging, Reward & Opponent

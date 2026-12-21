@@ -124,10 +124,34 @@ class TestSapDqn(unittest.TestCase):
                 self.assertIs(type(loaded), cls)
                 torch.testing.assert_close(loaded(obs), net(obs))
 
-            ### Older checkpoints only have the weights of an MLP
-            net = QNetwork.from_env(self.env).eval()
+    def test_old_inputs(self):
+        """Old checkpoints play like before, although more inputs work now."""
+        env = self.env
+        obs = torch.rand(2, env.obs_dim)
+        old_obs = obs.clone()
+        shop = env.TEAM_SIZE * env.team_slot_dim + 6 * env.shop_pet_dim + 2 * env.shop_food_dim
+        for start in [0, shop + env.shop_global_dim]:
+            for i in range(env.TEAM_SIZE):
+                end = start + (i + 1) * env.team_slot_dim
+                old_obs[:, end - env.battle_stat_dim + 1 : end] = 0
+        old_obs[:, shop] = 1 / 6
+        old_obs[:, shop + 2 : shop + 4] = 0
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.pt")
+            for cls, name in [(QNetwork, "mlp"), (AttentionQNetwork, "attention")]:
+                net = cls.from_env(env).eval()
+                weights = net.state_dict()
+                torch.save({"network": name, "config": net.config, "weights": weights}, path)
+                torch.testing.assert_close(
+                    load_network(path)(obs), net(old_obs), atol=1e-5, rtol=1e-4
+                )
+            ### The oldest checkpoints only have the weights of an MLP
+            net = QNetwork.from_env(env).eval()
             torch.save(net.state_dict(), path)
-            torch.testing.assert_close(load_network(path)(obs), net(obs))
+            torch.testing.assert_close(
+                load_network(path)(obs), net(old_obs), atol=1e-5, rtol=1e-4
+            )
 
     def test_train_all_models(self):
         for model in sap_dqn.MODELS:

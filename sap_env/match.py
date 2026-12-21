@@ -107,8 +107,10 @@ class Match:
         # Copies, so that players can't see how the other team changes afterwards
         teams = [copy.deepcopy(seat.player.team) for seat in self.seats]
         fight = self.seats[0]._run_battle(*teams)
-        for side, seat in enumerate(self.seats):
+        fight["rewards"] = [
             seat._apply_battle(fight, teams[1 - side], side)
+            for side, seat in enumerate(self.seats)
+        ]
 
         lives = [seat.player.lives for seat in self.seats]
         if min(lives) <= 0 or self.turn >= self.seats[0].max_turns:
