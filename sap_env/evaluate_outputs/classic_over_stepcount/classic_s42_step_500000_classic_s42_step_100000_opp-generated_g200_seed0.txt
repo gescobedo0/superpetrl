@@ -1,0 +1,46 @@
+Opponents: generated, seed: 0
+
+                                classic_s42_step_500000  classic_s42_step_100000
+
+Results
+  Games                                             200                      200
+  Wins per game                                    4.86                     4.43
+    standard error                                 0.19                     0.17
+  Reached 10 wins %                                9.00                     3.50
+  Lives left                                       0.56                     0.33
+  Turns per game                                  15.65                    15.46
+
+Battles
+  Won %                                           31.02                    28.70
+  Drawn %                                          8.66                     8.74
+  Lost %                                          60.32                    62.57
+  Won %, turns 1-4                                60.50                    59.50
+  Won %, turns 5-9                                30.50                    31.40
+  Won %, turns 10+                                13.68                     7.51
+  Survivors                                        0.57                     0.50
+  Survivors when winning                           1.84                     1.76
+  Enemy survivors when losing                      2.52                     2.87
+  Crashed battles                                     0                        0
+
+Shopping, per turn
+  Gold wasted                                      1.66                     1.45
+  Turns wasting 3+ gold %                         26.10                    20.35
+  Pets bought                                      1.49                     1.93
+  Merges                                           0.39                     0.45
+  Food bought                                      0.82                     0.76
+  Pets sold                                        1.13                     1.64
+  Rolls                                            1.94                     1.46
+  Freezes                                          1.90                     2.72
+  Moves                                            4.60                     6.62
+  Hit free action limit %                         59.52                    91.14
+
+Team at end of shopping
+  Pets                                             4.04                     3.51
+  Pet level                                        1.08                     1.10
+  Level 3 pets, last turn                          0.01                     0.00
+  Total attack, last turn                         22.00                     6.99
+  Total health, last turn                         20.75                     6.77
+
+Favorite pets (% of turns on the team)
+  classic_s42_step_500000: fish 27%, horse 26%, mosquito 25%, otter 23%, cricket 23%
+  classic_s42_step_100000: mosquito 32%, duck 32%, horse 27%, beaver 23%, fish 21%

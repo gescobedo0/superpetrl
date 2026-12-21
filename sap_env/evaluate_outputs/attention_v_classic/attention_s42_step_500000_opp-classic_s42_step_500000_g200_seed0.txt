@@ -1,0 +1,45 @@
+Opponents: checkpoints/classic/seed_42/dqn_step_500000.pt, seed: 0
+
+                                attention_s42_step_500000
+
+Results
+  Games                                               200
+  Wins per game                                      9.99
+    standard error                                   0.01
+  Reached 10 wins %                                 99.50
+  Lives left                                         8.71
+  Turns per game                                    12.47
+
+Battles
+  Won %                                             80.08
+  Drawn %                                            9.58
+  Lost %                                            10.34
+  Won %, turns 1-4                                  65.62
+  Won %, turns 5-9                                  83.90
+  Won %, turns 10+                                  91.22
+  Survivors                                          1.99
+  Survivors when winning                             2.48
+  Enemy survivors when losing                        1.40
+  Crashed battles                                       0
+
+Shopping, per turn
+  Gold wasted                                        2.18
+  Turns wasting 3+ gold %                           33.75
+  Pets bought                                        0.75
+  Merges                                             0.80
+  Food bought                                        0.82
+  Pets sold                                          0.27
+  Rolls                                              1.24
+  Freezes                                            2.53
+  Moves                                              2.94
+  Hit free action limit %                           53.71
+
+Team at end of shopping
+  Pets                                               4.82
+  Pet level                                          1.31
+  Level 3 pets, last turn                            0.14
+  Total attack, last turn                           40.07
+  Total health, last turn                           38.62
+
+Favorite pets (% of turns on the team)
+  attention_s42_step_500000: ant 53%, duck 39%, otter 37%, cricket 35%, snail 35%

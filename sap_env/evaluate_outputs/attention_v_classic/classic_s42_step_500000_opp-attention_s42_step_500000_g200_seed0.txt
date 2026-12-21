@@ -1,0 +1,45 @@
+Opponents: checkpoints/attention/seed_42/dqn_step_500000.pt, seed: 0
+
+                                classic_s42_step_500000
+
+Results
+  Games                                             200
+  Wins per game                                    1.32
+    standard error                                 0.09
+  Reached 10 wins %                                0.00
+  Lives left                                       0.00
+  Turns per game                                  12.28
+
+Battles
+  Won %                                           10.75
+  Drawn %                                          7.78
+  Lost %                                          81.47
+  Won %, turns 1-4                                17.38
+  Won %, turns 5-9                                 9.40
+  Won %, turns 10+                                 4.73
+  Survivors                                        0.15
+  Survivors when winning                           1.35
+  Enemy survivors when losing                      2.62
+  Crashed battles                                     0
+
+Shopping, per turn
+  Gold wasted                                      1.53
+  Turns wasting 3+ gold %                         23.58
+  Pets bought                                      1.65
+  Merges                                           0.37
+  Food bought                                      0.78
+  Pets sold                                        1.26
+  Rolls                                            1.89
+  Freezes                                          1.51
+  Moves                                            5.17
+  Hit free action limit %                         61.18
+
+Team at end of shopping
+  Pets                                             3.95
+  Pet level                                        1.06
+  Level 3 pets, last turn                          0.00
+  Total attack, last turn                         15.92
+  Total health, last turn                         15.09
+
+Favorite pets (% of turns on the team)
+  classic_s42_step_500000: cricket 29%, mosquito 27%, ant 27%, otter 27%, horse 26%

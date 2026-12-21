@@ -1,0 +1,46 @@
+Opponents: generated, seed: 0
+
+                                attention_s42_step_500000  attention_s42_step_100000
+
+Results
+  Games                                               200                        200
+  Wins per game                                      9.80                       7.15
+    standard error                                   0.07                       0.19
+  Reached 10 wins %                                 94.00                      33.50
+  Lives left                                         6.96                       2.24
+  Turns per game                                    14.23                      16.37
+
+Battles
+  Won %                                             68.87                      43.68
+  Drawn %                                            9.73                       8.92
+  Lost %                                            21.40                      47.40
+  Won %, turns 1-4                                  82.25                      69.25
+  Won %, turns 5-9                                  67.90                      49.40
+  Won %, turns 10+                                  59.56                      25.92
+  Survivors                                          1.45                       0.85
+  Survivors when winning                             2.10                       1.95
+  Enemy survivors when losing                        1.77                       2.31
+  Crashed battles                                       0                          0
+
+Shopping, per turn
+  Gold wasted                                        2.49                       1.05
+  Turns wasting 3+ gold %                           38.26                      13.62
+  Pets bought                                        0.85                       1.06
+  Merges                                             0.78                       0.24
+  Food bought                                        0.73                       1.69
+  Pets sold                                          0.43                       0.78
+  Rolls                                              1.15                       1.31
+  Freezes                                            3.33                       2.92
+  Moves                                              2.90                       3.54
+  Hit free action limit %                           61.45                      63.84
+
+Team at end of shopping
+  Pets                                               4.82                       4.26
+  Pet level                                          1.30                       1.05
+  Level 3 pets, last turn                            0.20                       0.01
+  Total attack, last turn                           50.70                      19.89
+  Total health, last turn                           47.33                      17.80
+
+Favorite pets (% of turns on the team)
+  attention_s42_step_500000: snail 45%, ant 42%, peacock 33%, otter 30%, mosquito 28%
+  attention_s42_step_100000: mosquito 47%, cricket 30%, duck 28%, pig 22%, hippo 22%
